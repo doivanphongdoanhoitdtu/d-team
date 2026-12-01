@@ -138,7 +138,7 @@
                             @delete-registration="confirmDeleteRegistration"
                             @open-shift-settings="openShiftSettingsModal"
                             @toggle-registration-open="toggleRegistrationOpen"
-                            @export-matrix-excel="exportShiftScheduleMatrixExcel(selectedMonth, filteredRegistrations)" />
+                            @export-matrix-excel="exportShiftScheduleMatrixExcel(selectedMonth, $event)" />
 
           <!-- Tab Mới: Xem lại Ca Đã Đăng Ký (Ca trực tuần & Ca hoạt động) -->
           <TabMyRegisteredShifts v-show="currentTab === 'my-shifts'"
@@ -216,7 +216,7 @@
                            :getMemberDept="getMemberDept"
                            :formatDate="formatDate"
                            @export-excel="exportToExcel"
-                           @export-matrix-excel="exportShiftScheduleMatrixExcel(selectedMonth, $event || filteredRegistrations)" />
+                           @export-matrix-excel="exportShiftScheduleMatrixExcel(selectedMonth, $event)" />
 
           <!-- Tab 6: Quản lý Danh sách Thành viên -->
           <TabMembersList v-show="currentTab === 'members'"
@@ -321,6 +321,7 @@ import { useNetwork } from './composables/useNetwork.js';
 import { useNotifications } from './composables/useNotifications.js';
 import * as XLSX from 'xlsx';
 import { exportExcelFile } from './utils/fileExport.js';
+import { sanitizeExcelRecords } from './utils/excelSafety.js';
 import { useAnime } from './composables/useAnime.js';
 
 // Components
@@ -756,17 +757,15 @@ watch(
 );
 
 // Excel Export Helper
-const exportToExcel = async () => {
+const exportToExcel = async ({ rows = [], dataSource = 'shifts' } = {}) => {
   const sheetXLSX = XLSX || (typeof window !== 'undefined' ? window.XLSX : null);
   if (!sheetXLSX) return showToast('Thư viện XLSX chưa sẵn sàng!', 'error');
 
-  const listToExport = (searchedShifts.value && searchedShifts.value.length > 0)
-    ? searchedShifts.value
-    : ((filteredRegistrations.value && filteredRegistrations.value.length > 0) ? filteredRegistrations.value : shifts.value);
+  const listToExport = Array.isArray(rows) ? rows : [];
 
   if (!listToExport || listToExport.length === 0) return showToast('Không có dữ liệu ca trực để xuất!', 'error');
 
-  const dataToExport = listToExport.map((s, idx) => ({
+  const dataToExport = sanitizeExcelRecords(listToExport.map((s, idx) => ({
     'STT Báo Cáo': idx + 1,
     'MSSV': s.memberId,
     'Họ Và Tên': getMemberName(s.memberId),
@@ -775,9 +774,9 @@ const exportToExcel = async () => {
     'Ca Trực': s.shiftType,
     'Trang Số Gốc': s.pageNo || '—',
     'STT Trang Sổ': s.sttNo || '—',
-    'Trạng Thái': s.status || 'Đã đăng ký',
+    'Trạng Thái': s.status || (dataSource === 'registrations' ? 'Đã đăng ký' : '—'),
     'Ghi Chú': s.notes || ''
-  }));
+  })));
 
   const worksheet = sheetXLSX.utils.json_to_sheet(dataToExport);
   worksheet['!cols'] = [
@@ -793,8 +792,9 @@ const exportToExcel = async () => {
     { wch: 20 }  // Ghi Chú
   ];
   const workbook = sheetXLSX.utils.book_new();
-  sheetXLSX.utils.book_append_sheet(workbook, worksheet, "BaoCaoCaTruc");
-  await exportExcelFile(workbook, `BaoCao_CaTruc_${selectedMonth.value}.xlsx`, showToast);
+  sheetXLSX.utils.book_append_sheet(workbook, worksheet, dataSource === 'registrations' ? "LichDangKy" : "NhatKyDiemDanh");
+  const sourceName = dataSource === 'registrations' ? 'Lich_Dang_Ky' : 'Nhat_Ky_Diem_Danh';
+  await exportExcelFile(workbook, `${sourceName}_${selectedMonth.value}.xlsx`, showToast);
 };
 
 // Notifications setup

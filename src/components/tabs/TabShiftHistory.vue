@@ -28,12 +28,12 @@
           </div>
 
           <!-- Export Buttons -->
-          <button @click="$emit('export-matrix-excel', activeDataList)"
+          <button @click="$emit('export-matrix-excel', filteredList)"
                   class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer"
                   title="Xuất file Excel đúng mẫu ma trận Hỗ trợ nhập học">
             <i class="fa-solid fa-file-excel"></i> Xuất Mẫu Ca Làm
           </button>
-          <button @click="$emit('export-excel')"
+          <button @click="$emit('export-excel', { rows: filteredList, dataSource })"
                   class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer"
                   title="Xuất báo cáo chi tiết từng dòng ca trực">
             <i class="fa-solid fa-file-export"></i> Xuất Báo Cáo
@@ -253,9 +253,9 @@ const isDateInSelectedWeek = (dateStr) => {
 const activeDataList = computed(() => {
   let list = [];
   if (dataSource.value === 'registrations') {
-    list = props.filteredRegistrations && props.filteredRegistrations.length > 0 ? props.filteredRegistrations : (props.registrations || []);
+    list = Array.isArray(props.filteredRegistrations) ? props.filteredRegistrations : [];
   } else {
-    list = props.searchedShifts && props.searchedShifts.length > 0 ? props.searchedShifts : (props.shifts || []);
+    list = Array.isArray(props.searchedShifts) ? props.searchedShifts : [];
   }
   return list.filter(r => isDateInSelectedWeek(r.date));
 });

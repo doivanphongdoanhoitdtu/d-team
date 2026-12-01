@@ -4,6 +4,7 @@ import { useToast } from './useToast.js';
 import { useHaptics } from './useHaptics.js';
 import { useNotifications } from './useNotifications.js';
 import { exportExcelFile } from '../utils/fileExport.js';
+import { makeParticipationKey, sanitizeExcelRows } from '../utils/excelSafety.js';
 
 // Local cache initialization for instant offline / reload UX
 let initActivities = [];
@@ -315,114 +316,136 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
         const checkIns = activityCheckIns.value.filter(c => c.activityId === act.id);
         const actRegs = activityRegistrations.value.filter(r => r.activityId === act.id);
 
-        const rowsData = [];
-        const headers = [
-            "STT",
-            "MSSV",
-            "Họ và Tên",
-            "Ban Hoạt Động",
-            "Hoạt Động / Nội Dung",
-            "Ngày Diễn Ra",
-            "Thời Gian Điểm Danh",
-            "Trạng Thái Điểm Danh",
-            "Minh Chứng / Ghi Chú"
-        ];
-        rowsData.push(headers);
+        if (checkIns.length === 0 && actRegs.length === 0) {
+            return showToast('Không có dữ liệu phù hợp để xuất Excel!', 'warning');
+        }
 
-        const seenMembers = new Set();
-        let stt = 1;
+        const claimedCheckIns = new Set();
+        const detailRows = [[
+            'STT', 'MSSV', 'Họ và Tên', 'Loại thành viên', 'Ban Hoạt Động',
+            'Ngày', 'Ca', 'Trạng thái đăng ký', 'Trạng thái điểm danh',
+            'Thời gian điểm danh', 'Phương thức', 'Người xác nhận', 'Ghi chú'
+        ]];
+        const pendingRows = [[
+            'STT', 'MSSV', 'Họ và Tên', 'Loại thành viên', 'Ban Hoạt Động',
+            'Ngày', 'Ca', 'Ghi chú'
+        ]];
 
-        // 1. Add all check-in & leave records
-        checkIns.forEach(p => {
-            const mssvStr = String(p.memberId).trim().toUpperCase();
-            seenMembers.add(mssvStr);
-            const mObj = members.find(m => String(m.id).toUpperCase() === mssvStr);
-            const memberName = p.memberName || mObj?.name || p.memberId;
-            const memberDept = mObj?.department || '—';
-
-            let timeStr = p.formattedTime || '';
-            if (!timeStr && p.timestamp) {
-                timeStr = formatCheckInTime(p.timestamp);
-            }
-            if (!timeStr) timeStr = '—';
-
-            let statusStr = 'Đã điểm danh (Có mặt)';
-            if (p.status === 'leave') {
-                statusStr = 'Vắng có lý do (Xin nghỉ)';
-            } else if (p.adminCheckedIn) {
-                statusStr = 'Admin điểm danh hộ';
-            }
-
-            let proofStatus = p.leaveReason || '';
-            if (!proofStatus) {
-                proofStatus = p.proofImage ? (p.proofImage.startsWith('data:image') ? 'Đã đính kèm ảnh thẻ SV' : p.proofImage) : '—';
-            }
-
-            rowsData.push([
-                stt++,
-                mssvStr,
-                memberName,
-                memberDept,
-                act.name || derived.contentVN,
-                formatDate(act.date),
-                timeStr,
-                statusStr,
-                proofStatus
-            ]);
+        const normalizedId = value => String(value || '').trim().toUpperCase();
+        const getMember = memberId => members.find(m => normalizedId(m.id || m.mssv) === normalizedId(memberId));
+        const getCheckInKey = checkIn => makeParticipationKey({
+            activityId: checkIn.activityId,
+            memberId: checkIn.memberId,
+            date: checkIn.shiftDate || checkIn.date,
+            shiftType: checkIn.shiftType
         });
+        const getRegistrationKey = registration => makeParticipationKey({
+            activityId: registration.activityId,
+            memberId: registration.memberId,
+            date: registration.date,
+            shiftType: registration.shiftType
+        });
+        const findCheckInForRegistration = registration => {
+            const exactKey = getRegistrationKey(registration);
+            let index = checkIns.findIndex((checkIn, checkInIndex) =>
+                !claimedCheckIns.has(checkInIndex) && getCheckInKey(checkIn) === exactKey
+            );
+            if (index >= 0) return index;
 
-        // 2. Add registered members who haven't checked in yet
-        actRegs.forEach(r => {
-            const mssvStr = String(r.memberId).trim().toUpperCase();
-            if (!seenMembers.has(mssvStr)) {
-                seenMembers.add(mssvStr);
-                const mObj = members.find(m => String(m.id).toUpperCase() === mssvStr);
-                const memberName = r.memberName || mObj?.name || r.memberId;
-                const memberDept = mObj?.department || '—';
+            // Legacy records did not store date/shift. Claim one once, never for every
+            // registration of the same member.
+            index = checkIns.findIndex((checkIn, checkInIndex) =>
+                !claimedCheckIns.has(checkInIndex) &&
+                normalizedId(checkIn.memberId) === normalizedId(registration.memberId) &&
+                !checkIn.shiftDate && !checkIn.date && !checkIn.shiftType
+            );
+            return index;
+        };
+        const statusLabel = checkIn => {
+            if (!checkIn) return 'Chưa điểm danh';
+            if (checkIn.status === 'leave') return 'Vắng có lý do';
+            if (checkIn.status === 'late') return 'Đi trễ';
+            return checkIn.adminCheckedIn ? 'Có mặt (Admin xác nhận)' : 'Có mặt';
+        };
+        const appendDetailRow = (registration, checkIn) => {
+            const memberId = normalizedId(registration?.memberId || checkIn?.memberId);
+            const member = getMember(memberId);
+            const timestamp = checkIn?.formattedTime || (checkIn?.timestamp ? formatCheckInTime(checkIn.timestamp) : '—');
+            detailRows.push([
+                detailRows.length,
+                memberId,
+                registration?.memberName || checkIn?.memberName || member?.name || memberId,
+                member?.memberType || member?.type || '—',
+                member?.department || '—',
+                formatDate(registration?.date || checkIn?.shiftDate || checkIn?.date || act.date),
+                registration?.shiftType || checkIn?.shiftType || '—',
+                registration ? (registration.status || 'Đã đăng ký') : 'Không có đăng ký',
+                statusLabel(checkIn),
+                timestamp,
+                checkIn ? (checkIn.adminCheckedIn ? 'admin_manual' : 'dynamic_qr') : '—',
+                checkIn?.confirmedBy || checkIn?.checkedBy || (checkIn?.adminCheckedIn ? 'Quản trị viên' : '—'),
+                checkIn?.leaveReason || registration?.notes || '—'
+            ]);
+        };
 
-                rowsData.push([
-                    stt++,
-                    mssvStr,
-                    memberName,
-                    memberDept,
-                    act.name || derived.contentVN,
-                    formatDate(r.date || act.date),
-                    '—',
-                    'Đã đăng ký ca (Chờ điểm danh)',
-                    r.notes || '—'
+        actRegs.forEach(registration => {
+            const checkInIndex = findCheckInForRegistration(registration);
+            const checkIn = checkInIndex >= 0 ? checkIns[checkInIndex] : null;
+            if (checkInIndex >= 0) claimedCheckIns.add(checkInIndex);
+            appendDetailRow(registration, checkIn);
+
+            if (!checkIn) {
+                const memberId = normalizedId(registration.memberId);
+                const member = getMember(memberId);
+                pendingRows.push([
+                    pendingRows.length,
+                    memberId,
+                    registration.memberName || member?.name || memberId,
+                    member?.memberType || member?.type || '—',
+                    member?.department || '—',
+                    formatDate(registration.date || act.date),
+                    registration.shiftType || '—',
+                    registration.notes || '—'
                 ]);
             }
         });
 
-        if (rowsData.length === 1) {
-            rowsData.push([
-                1,
-                "—",
-                "Chưa có sinh viên điểm danh hoặc đăng ký",
-                "—",
-                act.name || derived.contentVN,
-                formatDate(act.date),
-                "—",
-                "—",
-                "—"
-            ]);
-        }
+        checkIns.forEach((checkIn, index) => {
+            if (!claimedCheckIns.has(index)) appendDetailRow(null, checkIn);
+        });
 
-        const ws = sheetXLSX.utils.aoa_to_sheet(rowsData);
-        ws['!cols'] = [
-            { wch: 6 },  // STT
-            { wch: 14 }, // MSSV
-            { wch: 25 }, // Họ và Tên
-            { wch: 20 }, // Ban Hoạt Động
-            { wch: 35 }, // Hoạt Động
-            { wch: 15 }, // Ngày Diễn Ra
-            { wch: 22 }, // Thời Gian Điểm Danh
-            { wch: 24 }, // Trạng Thái Điểm Danh
-            { wch: 25 }  // Minh Chứng / Ghi Chú
+        const presentCount = checkIns.filter(item => item.status === 'present' || !item.status).length;
+        const lateCount = checkIns.filter(item => item.status === 'late').length;
+        const leaveCount = checkIns.filter(item => item.status === 'leave').length;
+        const summaryRows = [
+            ['BÁO CÁO ĐIỂM DANH HOẠT ĐỘNG'],
+            ['Hoạt động', act.name || derived.contentVN],
+            ['Từ ngày', formatDate(derived.startDate || act.date)],
+            ['Đến ngày', formatDate(derived.endDate || act.endDate || act.date)],
+            ['Tổng đăng ký', actRegs.length],
+            ['Có mặt', presentCount],
+            ['Đi trễ', lateCount],
+            ['Có phép', leaveCount],
+            ['Chưa điểm danh', pendingRows.length - 1]
+        ];
+
+        const summarySheet = sheetXLSX.utils.aoa_to_sheet(sanitizeExcelRows(summaryRows));
+        const detailSheet = sheetXLSX.utils.aoa_to_sheet(sanitizeExcelRows(detailRows));
+        const pendingSheet = sheetXLSX.utils.aoa_to_sheet(sanitizeExcelRows(pendingRows));
+        detailSheet['!cols'] = [
+            { wch: 6 }, { wch: 14 }, { wch: 25 }, { wch: 18 }, { wch: 20 },
+            { wch: 15 }, { wch: 15 }, { wch: 20 }, { wch: 24 },
+            { wch: 22 }, { wch: 16 }, { wch: 20 }, { wch: 30 }
+        ];
+        pendingSheet['!cols'] = [
+            { wch: 6 }, { wch: 14 }, { wch: 25 }, { wch: 18 },
+            { wch: 20 }, { wch: 15 }, { wch: 15 }, { wch: 30 }
         ];
 
         const wb = sheetXLSX.utils.book_new();
-        sheetXLSX.utils.book_append_sheet(wb, ws, "DS Điểm Danh");
+        sheetXLSX.utils.book_append_sheet(wb, summarySheet, 'TongQuan');
+        sheetXLSX.utils.book_append_sheet(wb, detailSheet, 'DiemDanh');
+        sheetXLSX.utils.book_append_sheet(wb, pendingSheet, 'ChuaDiemDanh');
         await exportExcelFile(wb, fileName, showToast);
     };
 
@@ -466,6 +489,10 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
         // 1. Gather all activity registrations for this activity
         const actRegs = activityRegistrations.value.filter(r => r.activityId === act.id);
 
+        if (actRegs.length === 0) {
+            return showToast('Không có dữ liệu đăng ký hoạt động để xuất Excel!', 'warning');
+        }
+
         // 2. Discover dates
         const dateSet = new Set(getDateRangeArray(derived.startDate, derived.endDate));
         actRegs.forEach(r => {
@@ -478,10 +505,16 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
         }
 
         // 3. Dynamic Shift Types
-        const dynamicTypesSet = new Set(['Ca 1', 'Ca 2', 'Ca 3', 'Ca 4']);
+        const configuredActivityShifts = Array.isArray(act.activityShifts)
+            ? act.activityShifts
+            : (Array.isArray(act.shiftTypes) ? act.shiftTypes : []);
+        const dynamicTypesSet = new Set(configuredActivityShifts.map(shift =>
+            typeof shift === 'string' ? shift : (shift.name || shift.id)
+        ).filter(Boolean));
         actRegs.forEach(r => {
             if (r.shiftType) dynamicTypesSet.add(r.shiftType);
         });
+        if (dynamicTypesSet.size === 0) dynamicTypesSet.add('Không xác định');
         const shiftTypes = Array.from(dynamicTypesSet);
 
         // 4. Build Matrix Rows Data
@@ -511,7 +544,7 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
         });
 
         actRegs.forEach(r => {
-            const st = r.shiftType || 'Ca 1';
+            const st = r.shiftType || shiftTypes[0];
             const d = r.date;
             if (shiftDateMap[st] && shiftDateMap[st][d]) {
                 const mObj = members.find(m => String(m.id).toUpperCase() === String(r.memberId).toUpperCase());
@@ -568,7 +601,7 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
             });
         });
 
-        const ws = sheetXLSX.utils.aoa_to_sheet(rowsData);
+        const ws = sheetXLSX.utils.aoa_to_sheet(sanitizeExcelRows(rowsData));
         ws['!merges'] = merges;
 
         // Set column widths matching Hỗ trợ nhập học.xlsx template

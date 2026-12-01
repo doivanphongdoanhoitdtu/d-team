@@ -4,6 +4,7 @@ import { useToast } from './useToast.js';
 import { useHaptics } from './useHaptics.js';
 import { useNotifications } from './useNotifications.js';
 import { exportExcelFile } from '../utils/fileExport.js';
+import { sanitizeExcelRows } from '../utils/excelSafety.js';
 
 const getSavedShifts = () => {
     try {
@@ -788,17 +789,14 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
         }
 
         const monthStr = targetMonth || selectedMonth.value || getMonthStr();
-        const baseList = (customRegs && customRegs.length > 0) ? customRegs : registrations.value;
+        // An explicitly supplied array, including [], is the exact visible scope.
+        const baseList = Array.isArray(customRegs) ? customRegs : registrations.value;
         const currentMembers = membersRef ? (typeof membersRef === 'function' ? membersRef() : (membersRef.value || membersRef)) : [];
 
         // Filter registrations for selected month and week if applicable
         let monthRegs = baseList.filter(r => r.date && r.date.substring(0, 7) === monthStr);
         if (selectedWeek.value && selectedWeek.value !== 'all') {
-            const weekRegs = monthRegs.filter(r => isDateInSelectedWeek(r.date));
-            if (weekRegs.length > 0) monthRegs = weekRegs;
-        }
-        if (monthRegs.length === 0 && baseList.length > 0) {
-            monthRegs = [...baseList];
+            monthRegs = monthRegs.filter(r => isDateInSelectedWeek(r.date));
         }
 
         if (monthRegs.length === 0) {
@@ -901,7 +899,7 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
             });
         });
 
-        const ws = sheetXLSX.utils.aoa_to_sheet(rowsData);
+        const ws = sheetXLSX.utils.aoa_to_sheet(sanitizeExcelRows(rowsData));
         ws['!merges'] = merges;
 
         // Set column widths matching template

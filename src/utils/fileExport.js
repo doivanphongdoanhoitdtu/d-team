@@ -4,6 +4,7 @@
  */
 
 import * as XLSX from 'xlsx';
+import { sanitizeFileName } from './excelSafety.js';
 
 /**
  * Kiểm tra xem thiết bị hiện tại có phải là thiết bị di động (Mobile / Tablet) hay không
@@ -26,27 +27,28 @@ export function isMobileDevice() {
  */
 export async function downloadBlobOrFile(blob, fileName, mimeType = 'application/octet-stream', showToast = null) {
     try {
+        const safeDownloadName = sanitizeFileName(fileName);
         const isMobile = isMobileDevice();
 
         // 1. Trên Web Mobile: Ưu tiên dùng Web Share API (File Sharing) nếu trình duyệt hỗ trợ
         if (isMobile && typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File !== 'undefined') {
             try {
-                const file = new File([blob], fileName, { type: mimeType || blob.type || 'application/octet-stream' });
+                const file = new File([blob], safeDownloadName, { type: mimeType || blob.type || 'application/octet-stream' });
                 
                 if (navigator.canShare && navigator.canShare({ files: [file] })) {
                     await navigator.share({
                         files: [file],
-                        title: fileName,
-                        text: `Xuất file: ${fileName}`
+                        title: safeDownloadName,
+                        text: `Xuất file: ${safeDownloadName}`
                     });
                     if (showToast) {
-                        showToast(`Đã xuất file "${fileName}" thành công! 📊`, 'success');
+                        showToast(`Đã xuất file "${safeDownloadName}" thành công! 📊`, 'success');
                     }
                     return true;
                 }
             } catch (shareError) {
                 if (shareError.name === 'AbortError') {
-                    return true;
+                    return false;
                 }
                 console.warn('Web Share API bị hủy hoặc không hỗ trợ chia sẻ file, chuyển sang tải trực tiếp:', shareError);
             }
@@ -56,8 +58,8 @@ export async function downloadBlobOrFile(blob, fileName, mimeType = 'application
         const blobUrl = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = blobUrl;
-        link.download = fileName;
-        link.setAttribute('download', fileName);
+        link.download = safeDownloadName;
+        link.setAttribute('download', safeDownloadName);
 
         if (/iPhone|iPad|iPod/i.test(navigator.userAgent || '')) {
             link.target = '_blank';
@@ -76,7 +78,7 @@ export async function downloadBlobOrFile(blob, fileName, mimeType = 'application
         }, 60000);
 
         if (showToast) {
-            showToast(`Đã xuất file "${fileName}" thành công! 📊`, 'success');
+            showToast(`Đã xuất file "${safeDownloadName}" thành công! 📊`, 'success');
         }
         return true;
     } catch (err) {
@@ -103,7 +105,8 @@ export async function exportExcelFile(workbook, fileName, showToast = null) {
             return false;
         }
 
-        const safeFileName = fileName.endsWith('.xlsx') ? fileName : `${fileName}.xlsx`;
+        const requestedFileName = fileName.endsWith('.xlsx') ? fileName : `${fileName}.xlsx`;
+        const safeFileName = sanitizeFileName(requestedFileName);
 
         // Chuyển workbook thành mảng nhị phân chuẩn (ArrayBuffer)
         const wbout = sheetXLSX.write(workbook, {

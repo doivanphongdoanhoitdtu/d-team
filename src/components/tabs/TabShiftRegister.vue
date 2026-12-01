@@ -194,7 +194,7 @@
               </button>
             </div>
 
-            <button @click="$emit('export-matrix-excel')" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer" title="Xuất ma trận ca làm theo mẫu Excel">
+            <button @click="$emit('export-matrix-excel', displayedRegistrations)" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer" title="Xuất đúng dữ liệu đang hiển thị ra Excel">
               <i class="fa-solid fa-file-excel"></i> Xuất Mẫu Ca Làm
             </button>
           </div>
