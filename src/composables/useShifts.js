@@ -6,6 +6,18 @@ import { useNotifications } from './useNotifications.js';
 import { exportExcelFile } from '../utils/fileExport.js';
 import { sanitizeExcelRows } from '../utils/excelSafety.js';
 import { buildMemberSnapshot } from '../domain/memberSchema.js';
+import {
+    DEFAULT_QUOTA_SETTINGS,
+    countQuotaUsage,
+    isCapacityConsuming,
+    makeMemberDayCounterId,
+    makeRegistrationId,
+    makeShiftInstanceId,
+    normalizeQuotaGroup,
+    normalizeShiftSettings,
+    resolveQuotaAllocation,
+    resolveQuotaSnapshot
+} from '../domain/shiftQuota.js';
 
 const getSavedShifts = () => {
     try {
@@ -60,13 +72,12 @@ const leaveRequests = ref(getSavedLeaveRequests());
 
 const DEFAULT_SHIFT_SETTINGS = {
     isRegistrationOpen: true, // true = Cho phép thành viên đăng ký, false = Tạm đóng cổng đăng ký
-    maxPerShift: 0, // 0 = Không giới hạn số người/ca (hoặc số > 0)
-    maxPerDay: 0,   // 0 = Không giới hạn số ca/ngày (hoặc số > 0)
+    ...DEFAULT_QUOTA_SETTINGS,
     shiftTypes: [
-        { id: 'Ca 1', name: 'Ca 1', time: '7h30 - 9h20' },
-        { id: 'Ca 2', name: 'Ca 2', time: '9h20 - 11h30' },
-        { id: 'Ca 3', name: 'Ca 3', time: '13h00 - 15h20' },
-        { id: 'Ca 4', name: 'Ca 4', time: '15h20 - 17h00' }
+        { id: 'Ca 1', name: 'Ca 1', time: '7h30 - 9h20', capacityOverride: null },
+        { id: 'Ca 2', name: 'Ca 2', time: '9h20 - 11h30', capacityOverride: null },
+        { id: 'Ca 3', name: 'Ca 3', time: '13h00 - 15h20', capacityOverride: null },
+        { id: 'Ca 4', name: 'Ca 4', time: '15h20 - 17h00', capacityOverride: null }
     ]
 };
 
@@ -76,16 +87,11 @@ const getSavedShiftSettings = () => {
         if (saved) {
             const parsed = JSON.parse(saved);
             if (parsed && Array.isArray(parsed.shiftTypes) && parsed.shiftTypes.length > 0) {
-                return {
-                    isRegistrationOpen: parsed.isRegistrationOpen !== false,
-                    maxPerShift: typeof parsed.maxPerShift === 'number' ? parsed.maxPerShift : 0,
-                    maxPerDay: typeof parsed.maxPerDay === 'number' ? parsed.maxPerDay : 0,
-                    shiftTypes: parsed.shiftTypes
-                };
+                return normalizeShiftSettings(parsed, DEFAULT_SHIFT_SETTINGS.shiftTypes);
             }
         }
     } catch (e) {}
-    return JSON.parse(JSON.stringify(DEFAULT_SHIFT_SETTINGS));
+    return normalizeShiftSettings(JSON.parse(JSON.stringify(DEFAULT_SHIFT_SETTINGS)), DEFAULT_SHIFT_SETTINGS.shiftTypes);
 };
 
 const shiftSettings = ref(getSavedShiftSettings());
@@ -109,18 +115,48 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
     };
 
     const saveShiftSettings = async (newSettings) => {
-        shiftSettings.value = {
-            isRegistrationOpen: newSettings.isRegistrationOpen !== false,
-            maxPerShift: Number(newSettings.maxPerShift) || 0,
-            maxPerDay: Number(newSettings.maxPerDay) || 0,
-            shiftTypes: (newSettings.shiftTypes && newSettings.shiftTypes.length > 0) ? newSettings.shiftTypes : DEFAULT_SHIFT_SETTINGS.shiftTypes
-        };
+        const normalizedSettings = normalizeShiftSettings(newSettings, DEFAULT_SHIFT_SETTINGS.shiftTypes);
+        for (const override of normalizedSettings.instanceOverrides) {
+            const usage = countQuotaUsage(registrations.value, override.date, override.shiftId);
+            const newTotal = override.capacity.official + override.capacity.collaborator;
+            const usedTotal = usage.official + usage.collaborator + usage.unclassified;
+            if (override.capacity.official < usage.official || override.capacity.collaborator < usage.collaborator || newTotal < usedTotal) {
+                return showToast(`Không thể giảm quota ${override.shiftId} ngày ${formatDate(override.date)} thấp hơn số người đã đăng ký (TV ${usage.official}, CTV ${usage.collaborator}).`, 'error');
+            }
+        }
+
+        const previousSettings = toPlainObject(shiftSettings.value);
+        shiftSettings.value = normalizedSettings;
         localStorage.setItem('shift_settings', JSON.stringify(shiftSettings.value));
 
         if (window.firebaseDb && window.FirebaseSDK) {
             try {
-                const { doc, setDoc } = window.FirebaseSDK;
+                const { doc, setDoc, serverTimestamp } = window.FirebaseSDK;
                 await setDoc(doc(window.firebaseDb, 'app_config', 'shift_settings'), shiftSettings.value);
+                for (const override of shiftSettings.value.instanceOverrides) {
+                    const instanceId = makeShiftInstanceId(override.date, override.shiftId);
+                    await setDoc(doc(window.firebaseDb, 'shift_instances', instanceId), {
+                        id: instanceId,
+                        date: override.date,
+                        shiftId: override.shiftId,
+                        quotaSnapshot: resolveQuotaSnapshot(shiftSettings.value, override.date, override.shiftId),
+                        override: {
+                            enabled: true,
+                            reason: override.reason,
+                            changedBy: loggedInMemberIdRef?.value || 'admin',
+                            changedAt: serverTimestamp ? serverTimestamp() : new Date().toISOString()
+                        }
+                    }, { merge: true });
+                }
+                const auditId = `quota_${Date.now()}`;
+                await setDoc(doc(window.firebaseDb, 'audit_logs', auditId), {
+                    id: auditId,
+                    action: 'shift_quota_settings_updated',
+                    previousValue: previousSettings,
+                    newValue: toPlainObject(shiftSettings.value),
+                    changedBy: loggedInMemberIdRef?.value || 'admin',
+                    changedAt: serverTimestamp ? serverTimestamp() : new Date().toISOString()
+                });
             } catch (e) {
                 console.warn("Lỗi lưu shift_settings lên cloud:", e);
             }
@@ -421,15 +457,36 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
         { immediate: true }
     );
 
-    const getShiftRegisteredCount = (shiftType, dateStr) => {
+    const getShiftRegisteredCount = (shiftType, dateStr, quotaGroup = null) => {
         if (!dateStr || !shiftType) return 0;
-        return registrations.value.filter(r => r.date === dateStr && r.shiftType === shiftType).length;
+        const usage = countQuotaUsage(registrations.value, dateStr, shiftType);
+        if (quotaGroup) return usage[quotaGroup] || 0;
+        return usage.official + usage.collaborator + usage.unclassified;
     };
 
-    const isShiftFullOnDate = (shiftType, dateStr) => {
-        const max = Number(shiftSettings.value?.maxPerShift) || 0;
-        if (max <= 0) return false; // 0 = Không giới hạn số người
-        return getShiftRegisteredCount(shiftType, dateStr) >= max;
+    const getShiftQuotaState = (shiftType, dateStr, memberId = null) => {
+        const member = findMemberObj(memberId || regForm.value.memberId || loggedInMemberIdRef?.value);
+        const memberType = normalizeQuotaGroup(member?.memberType);
+        const snapshot = resolveQuotaSnapshot(shiftSettings.value, dateStr, shiftType);
+        const usage = countQuotaUsage(registrations.value, dateStr, shiftType);
+        const allocation = memberType
+            ? resolveQuotaAllocation(snapshot, usage, memberType)
+            : { allowed: false, reason: 'MEMBER_TYPE_REQUIRED' };
+        return {
+            snapshot,
+            usage,
+            memberType,
+            allocation,
+            remaining: {
+                official: snapshot.capacityMode === 'unlimited' ? null : Math.max(0, snapshot.capacity.official - usage.official),
+                collaborator: snapshot.capacityMode === 'unlimited' ? null : Math.max(0, snapshot.capacity.collaborator - usage.collaborator)
+            }
+        };
+    };
+
+    const isShiftFullOnDate = (shiftType, dateStr, memberId = null) => {
+        if (!dateStr || !shiftType) return false;
+        return !getShiftQuotaState(shiftType, dateStr, memberId).allocation.allowed;
     };
 
     const isShiftTakenOnDate = (shiftType, dateStr) => {
@@ -444,8 +501,6 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
 
     const isRegDateFull = computed(() => {
         if (!regForm.value.date) return false;
-        const max = Number(shiftSettings.value?.maxPerShift) || 0;
-        if (max <= 0) return false; // Không bao giờ khóa ngày nếu không giới hạn số người
         const totalShifts = shiftTypeNames.value.length;
         if (totalShifts === 0) return false;
         return getTakenShiftsCountForDate(regForm.value.date) >= totalShifts;
@@ -474,51 +529,147 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
             return showToast('⚠️ Không thể đăng ký ca trực cho ngày trong quá khứ! Vui lòng chọn từ hôm nay trở đi.', 'error');
         }
 
-        const isDuplicate = registrations.value.some(r => r.memberId === mId && r.date === rDate && r.shiftType === rShift);
+        const registrationMember = findMemberObj(mId);
+        const memberType = normalizeQuotaGroup(registrationMember?.memberType);
+        if (!registrationMember || registrationMember.status !== 'active') {
+            return showToast('Thành viên không tồn tại hoặc tài khoản không hoạt động!', 'error');
+        }
+        if (!memberType) {
+            return showToast('Thành viên chưa được xác định loại nhân sự. Hãy cập nhật official/collaborator trước khi đăng ký!', 'error');
+        }
+
+        const isDuplicate = registrations.value.some(r =>
+            r.memberId === mId && r.date === rDate && r.shiftType === rShift && isCapacityConsuming(r)
+        );
         if (isDuplicate) return showToast(`⚠️ Thành viên đã đăng ký ${rShift} cho ngày ${formatDate(rDate)} rồi!`, 'error');
 
-        if (isShiftFullOnDate(rShift, rDate)) {
-            const max = Number(shiftSettings.value?.maxPerShift) || 0;
-            return showToast(`⚠️ Ca trực ${rShift} ngày ${formatDate(rDate)} đã kín (Đã đủ ${max}/${max} người)! Vui lòng chọn ca khác.`, 'error');
+        const quotaState = getShiftQuotaState(rShift, rDate, mId);
+        if (!quotaState.allocation.allowed) {
+            return showToast(`⚠️ Quota ${memberType === 'official' ? 'thành viên chính thức' : 'cộng tác viên'} của ${rShift} ngày ${formatDate(rDate)} đã đầy!`, 'error');
         }
 
         const maxPerDay = Number(shiftSettings.value?.maxPerDay) || 0;
         if (maxPerDay > 0) {
-            const countForDay = registrations.value.filter(r => r.memberId === mId && r.date === rDate).length;
+            const countForDay = registrations.value.filter(r => r.memberId === mId && r.date === rDate && isCapacityConsuming(r)).length;
             if (countForDay >= maxPerDay) {
                 return showToast(`⚠️ Thành viên đã đăng ký tối đa ${maxPerDay} ca trực trong ngày ${formatDate(rDate)}! Không thể đăng ký thêm.`, 'error');
             }
         }
 
-        const newId = 'r_' + Date.now();
-        const registrationMember = findMemberObj(mId);
-        const regData = toPlainObject({
+        const instanceId = makeShiftInstanceId(rDate, rShift);
+        const newId = makeRegistrationId(instanceId, mId);
+        const quotaSnapshot = resolveQuotaSnapshot(shiftSettings.value, rDate, rShift);
+        const baseRegData = {
             id: newId,
+            instanceId,
             memberId: mId,
             date: rDate,
             shiftType: rShift,
             notes: regForm.value.notes || '',
             memberSnapshot: buildMemberSnapshot(registrationMember || { id: mId }),
+            memberTypeSnapshot: memberType,
+            status: 'registered',
+            quotaGroup: quotaState.allocation.quotaGroup,
+            borrowedFrom: quotaState.allocation.borrowedFrom,
             createdAt: new Date().toISOString()
-        });
+        };
 
-        const memberName = getMemberName(regData.memberId);
-        scheduleShiftReminder(regData, memberName);
+        const memberName = getMemberName(baseRegData.memberId);
 
         if (window.firebaseDb && window.FirebaseSDK) {
             try {
-                const { collection, doc, setDoc } = window.FirebaseSDK;
-                await setDoc(doc(collection(window.firebaseDb, 'registrations'), newId), regData);
+                const { doc, runTransaction, serverTimestamp } = window.FirebaseSDK;
+                if (!runTransaction) throw new Error('TRANSACTION_SDK_UNAVAILABLE');
+                const instanceRef = doc(window.firebaseDb, 'shift_instances', instanceId);
+                const registrationRef = doc(window.firebaseDb, 'registrations', newId);
+                const dayCounterRef = doc(window.firebaseDb, 'member_day_counters', makeMemberDayCounterId(mId, rDate));
+
+                let committedRegistration = null;
+                await runTransaction(window.firebaseDb, async transaction => {
+                    const [instanceDoc, registrationDoc, dayCounterDoc] = await Promise.all([
+                        transaction.get(instanceRef),
+                        transaction.get(registrationRef),
+                        transaction.get(dayCounterRef)
+                    ]);
+
+                    if (registrationDoc.exists() && isCapacityConsuming(registrationDoc.data())) {
+                        throw new Error('ALREADY_REGISTERED');
+                    }
+
+                    const localUsage = countQuotaUsage(registrations.value, rDate, rShift);
+                    const instanceData = instanceDoc.exists() ? instanceDoc.data() : {};
+                    const snapshot = instanceData.quotaSnapshot || quotaSnapshot;
+                    const counters = instanceData.counters || localUsage;
+                    const allocation = resolveQuotaAllocation(snapshot, counters, memberType);
+                    if (!allocation.allowed) throw new Error(allocation.reason || 'QUOTA_FULL');
+
+                    const localDailyCount = registrations.value.filter(registration =>
+                        registration.memberId === mId && registration.date === rDate && isCapacityConsuming(registration)
+                    ).length;
+                    const activeShiftCount = dayCounterDoc.exists()
+                        ? Number(dayCounterDoc.data().activeShiftCount) || 0
+                        : localDailyCount;
+                    if (snapshot.maxPerDay > 0 && activeShiftCount >= snapshot.maxPerDay) {
+                        throw new Error('DAILY_LIMIT_REACHED');
+                    }
+
+                    const nextCounters = {
+                        official: Number(counters.official) || 0,
+                        collaborator: Number(counters.collaborator) || 0,
+                        unclassified: Number(counters.unclassified) || 0
+                    };
+                    nextCounters[allocation.quotaGroup] += 1;
+
+                    const transactionRegistration = {
+                        ...baseRegData,
+                        quotaGroup: allocation.quotaGroup,
+                        borrowedFrom: allocation.borrowedFrom,
+                        createdAt: serverTimestamp ? serverTimestamp() : baseRegData.createdAt,
+                        updatedAt: serverTimestamp ? serverTimestamp() : baseRegData.createdAt
+                    };
+                    transaction.set(instanceRef, {
+                        id: instanceId,
+                        date: rDate,
+                        shiftId: rShift,
+                        quotaSnapshot: snapshot,
+                        counters: nextCounters,
+                        updatedAt: serverTimestamp ? serverTimestamp() : baseRegData.createdAt
+                    }, { merge: true });
+                    transaction.set(registrationRef, transactionRegistration, { merge: true });
+                    transaction.set(dayCounterRef, {
+                        memberId: mId,
+                        date: rDate,
+                        activeShiftCount: activeShiftCount + 1,
+                        updatedAt: serverTimestamp ? serverTimestamp() : baseRegData.createdAt
+                    }, { merge: true });
+                    committedRegistration = {
+                        ...baseRegData,
+                        quotaGroup: allocation.quotaGroup,
+                        borrowedFrom: allocation.borrowedFrom
+                    };
+                });
+
+                const existingIndex = registrations.value.findIndex(registration => registration.id === newId);
+                if (existingIndex >= 0) registrations.value[existingIndex] = committedRegistration;
+                else registrations.value.unshift(committedRegistration);
+                scheduleShiftReminder(committedRegistration, memberName);
                 showToast('Đã đăng ký ca trực thành công! ⏰ Đã bật nhắc nhở');
                 regForm.value.notes = '';
             } catch (e) {
-                registrations.value.unshift(regData);
-                showToast('Đã đăng ký ca trực!');
-                regForm.value.notes = '';
+                const messages = {
+                    ALREADY_REGISTERED: 'Bạn đã đăng ký ca này rồi!',
+                    QUOTA_FULL: 'Quota của loại nhân sự này vừa hết. Vui lòng chọn ca khác!',
+                    DAILY_LIMIT_REACHED: 'Bạn đã đạt giới hạn số ca được đăng ký trong ngày!',
+                    MEMBER_TYPE_REQUIRED: 'Thành viên chưa có loại nhân sự hợp lệ!',
+                    TRANSACTION_SDK_UNAVAILABLE: 'Firebase SDK chưa hỗ trợ transaction. Hãy tải lại trang!'
+                };
+                showToast(messages[e.message] || `Không thể đăng ký ca: ${e.message || 'Lỗi đồng bộ'}`, 'error');
             }
         } else {
+            const regData = toPlainObject(baseRegData);
             registrations.value.unshift(regData);
-            showToast('Đã đăng ký ca trực!');
+            scheduleShiftReminder(regData, memberName);
+            showToast('Đã đăng ký ca ở chế độ Local. Quota chỉ được đảm bảo khi kết nối Cloud!', 'warning');
             regForm.value.notes = '';
         }
     };
@@ -532,7 +683,7 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
         const canonicalId = String(mId).trim().toUpperCase();
 
         const regularShifts = registrations.value
-            .filter(r => String(r.memberId).trim().toUpperCase() === canonicalId && r.date >= todayDate.value)
+            .filter(r => String(r.memberId).trim().toUpperCase() === canonicalId && r.date >= todayDate.value && isCapacityConsuming(r))
             .map(r => ({
                 id: r.id,
                 date: r.date,
@@ -640,24 +791,25 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
 
     const updateLeaveStatus = async (l, newStatus) => {
         if (currentUserRoleRef.value !== 'admin') return showToast('Chỉ Admin mới có quyền duyệt đơn!', 'error');
-        l.status = newStatus;
-
         const targetRegId = l.regId || l.selectedRegId;
+        let savedAtomically = false;
         if ((newStatus === 'Đã duyệt' || newStatus === 'Đồng ý') && targetRegId && !l.isActivity) {
-            registrations.value = registrations.value.filter(r => r.id !== targetRegId);
-            if (window.firebaseDb && window.FirebaseSDK) {
-                try {
-                    const { collection, doc, deleteDoc: delDoc } = window.FirebaseSDK;
-                    await delDoc(doc(collection(window.firebaseDb, 'registrations'), targetRegId));
-                } catch (e) { }
-            }
+            const registration = registrations.value.find(r => r.id === targetRegId);
+            if (!registration) return showToast('Không tìm thấy đăng ký gốc để hoàn slot!', 'error');
+            const nextLeaveRequest = { ...l, status: newStatus };
+            const released = await deleteRegistration(registration, 'leave_approved', nextLeaveRequest);
+            if (!released) return;
+            Object.assign(l, nextLeaveRequest);
+            savedAtomically = Boolean(window.firebaseDb && window.FirebaseSDK);
+        } else {
+            l.status = newStatus;
         }
 
         try {
             localStorage.setItem('local_leave_requests', JSON.stringify(leaveRequests.value));
         } catch (e) {}
 
-        if (window.firebaseDb && window.FirebaseSDK) {
+        if (!savedAtomically && window.firebaseDb && window.FirebaseSDK) {
             try {
                 const { collection, doc, setDoc } = window.FirebaseSDK;
                 await setDoc(doc(collection(window.firebaseDb, 'leave_requests'), l.id), toPlainObject(l), { merge: true });
@@ -704,7 +856,7 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
 
     // Filtered Registrations by Month and Week
     const filteredRegistrations = computed(() => {
-        let list = registrations.value;
+        let list = registrations.value.filter(isCapacityConsuming);
         if (selectedMonth.value) {
             list = list.filter(r => isDateInSelectedMonth(r.date));
         }
@@ -742,21 +894,104 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
         });
     });
 
-    const deleteRegistration = async (regId) => {
+    const deleteRegistration = async (registrationInput, finalStatus = 'cancelled', linkedLeaveRequest = null) => {
         if (currentUserRoleRef && (currentUserRoleRef.value === 'member' || currentUserRoleRef === 'member')) {
             return showToast('Thành viên không được xóa ca trực đã đăng ký! Quản trị viên sẽ xóa sau khi duyệt đơn xin nghỉ.', 'error');
         }
-        registrations.value = registrations.value.filter(r => r.id !== regId);
+        const registration = typeof registrationInput === 'string'
+            ? registrations.value.find(item => item.id === registrationInput)
+            : registrationInput;
+        if (!registration) {
+            showToast('Không tìm thấy đăng ký cần hủy!', 'error');
+            return false;
+        }
+        if (!isCapacityConsuming(registration)) {
+            showToast('Đăng ký này đã được hủy hoặc hoàn slot trước đó!', 'warning');
+            return false;
+        }
 
         if (window.firebaseDb && window.FirebaseSDK) {
             try {
-                const { collection, doc, deleteDoc: delDoc } = window.FirebaseSDK;
-                await delDoc(doc(collection(window.firebaseDb, 'registrations'), regId));
+                const { doc, runTransaction, serverTimestamp } = window.FirebaseSDK;
+                if (!runTransaction) throw new Error('TRANSACTION_SDK_UNAVAILABLE');
+                const instanceId = registration.instanceId || makeShiftInstanceId(registration.date, registration.shiftType);
+                const instanceRef = doc(window.firebaseDb, 'shift_instances', instanceId);
+                const registrationRef = doc(window.firebaseDb, 'registrations', registration.id);
+                const dayCounterRef = doc(window.firebaseDb, 'member_day_counters', makeMemberDayCounterId(registration.memberId, registration.date));
+                const leaveRequestRef = linkedLeaveRequest?.id
+                    ? doc(window.firebaseDb, 'leave_requests', linkedLeaveRequest.id)
+                    : null;
+
+                await runTransaction(window.firebaseDb, async transaction => {
+                    const [registrationDoc, instanceDoc, dayCounterDoc] = await Promise.all([
+                        transaction.get(registrationRef),
+                        transaction.get(instanceRef),
+                        transaction.get(dayCounterRef)
+                    ]);
+                    const cloudRegistration = registrationDoc.exists() ? registrationDoc.data() : registration;
+                    if (!isCapacityConsuming(cloudRegistration)) return;
+
+                    const group = normalizeQuotaGroup(cloudRegistration.quotaGroup || cloudRegistration.memberTypeSnapshot || cloudRegistration.memberSnapshot?.memberType);
+                    const currentCounters = instanceDoc.exists()
+                        ? (instanceDoc.data().counters || {})
+                        : countQuotaUsage(registrations.value, registration.date, registration.shiftType);
+                    const nextCounters = {
+                        official: Number(currentCounters.official) || 0,
+                        collaborator: Number(currentCounters.collaborator) || 0,
+                        unclassified: Number(currentCounters.unclassified) || 0
+                    };
+                    if (group) nextCounters[group] = Math.max(0, nextCounters[group] - 1);
+                    else nextCounters.unclassified = Math.max(0, nextCounters.unclassified - 1);
+
+                    const currentDailyCount = dayCounterDoc.exists()
+                        ? Number(dayCounterDoc.data().activeShiftCount) || 0
+                        : registrations.value.filter(item => item.memberId === registration.memberId && item.date === registration.date && isCapacityConsuming(item)).length;
+                    const now = new Date().toISOString();
+                    transaction.set(registrationRef, {
+                        ...cloudRegistration,
+                        status: finalStatus,
+                        cancelledAt: serverTimestamp ? serverTimestamp() : now,
+                        cancelledBy: loggedInMemberIdRef?.value || 'admin',
+                        updatedAt: serverTimestamp ? serverTimestamp() : now
+                    }, { merge: true });
+                    transaction.set(instanceRef, {
+                        id: instanceId,
+                        date: registration.date,
+                        shiftId: registration.shiftType,
+                        counters: nextCounters,
+                        updatedAt: serverTimestamp ? serverTimestamp() : now
+                    }, { merge: true });
+                    transaction.set(dayCounterRef, {
+                        memberId: registration.memberId,
+                        date: registration.date,
+                        activeShiftCount: Math.max(0, currentDailyCount - 1),
+                        updatedAt: serverTimestamp ? serverTimestamp() : now
+                    }, { merge: true });
+                    if (leaveRequestRef) {
+                        transaction.set(leaveRequestRef, {
+                            ...toPlainObject(linkedLeaveRequest),
+                            updatedAt: serverTimestamp ? serverTimestamp() : now
+                        }, { merge: true });
+                    }
+                });
             } catch (e) {
-                console.warn('Lỗi xóa đăng ký ca trên Cloud:', e);
+                console.warn('Lỗi hủy đăng ký ca trên Cloud:', e);
+                showToast(`Không thể hủy đăng ký: ${e.message || 'Lỗi transaction'}`, 'error');
+                return false;
             }
         }
-        showToast('Đã xóa lịch đăng ký ca thành công!');
+        const localIndex = registrations.value.findIndex(item => item.id === registration.id);
+        if (localIndex >= 0) {
+            registrations.value[localIndex] = {
+                ...registrations.value[localIndex],
+                status: finalStatus,
+                cancelledAt: new Date().toISOString(),
+                cancelledBy: loggedInMemberIdRef?.value || 'admin'
+            };
+        }
+        if (linkedLeaveRequest) Object.assign(linkedLeaveRequest, { updatedAt: new Date().toISOString() });
+        showToast(finalStatus === 'leave_approved' ? 'Đã duyệt nghỉ và hoàn slot thành công!' : 'Đã hủy đăng ký và hoàn slot thành công!');
+        return true;
     };
 
     const confirmDeleteRegistration = (regObj) => {
@@ -773,12 +1008,12 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
                 title: 'Hủy Lịch Đăng Ký?',
                 message: `Bạn có chắc muốn hủy lịch đăng ký ${shiftInfo} của ${regName} [MSSV: ${regObj.memberId}]?`,
                 action: async () => {
-                    await deleteRegistration(regObj.id);
+                    await deleteRegistration(regObj);
                 }
             };
         } else {
             if (confirm(`Bạn có chắc muốn hủy lịch đăng ký ${shiftInfo} của ${regName}?`)) {
-                deleteRegistration(regObj.id);
+                deleteRegistration(regObj);
             }
         }
     };
@@ -954,6 +1189,7 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
         regForm,
         saveRegistration,
         getShiftRegisteredCount,
+        getShiftQuotaState,
         isShiftFullOnDate,
         isShiftTakenOnDate,
         getTakenShiftsCountForDate,

@@ -40,32 +40,21 @@
             </div>
           </div>
 
-          <!-- 1. Cấu hình số người trực tối đa mỗi ca -->
+          <!-- 1. Quota mặc định theo loại nhân sự -->
           <div class="p-3.5 bg-indigo-50/70 dark:bg-indigo-950/40 rounded-2xl border border-indigo-100 dark:border-indigo-900/60 space-y-2.5">
             <label class="font-bold text-slate-800 dark:text-indigo-200 flex items-center gap-1.5 text-xs">
-              <i class="fa-solid fa-users-gear text-indigo-600 dark:text-indigo-400"></i> 1. Số Lượng Người Trực Tối Đa Mỗi Ca:
+              <i class="fa-solid fa-users-gear text-indigo-600 dark:text-indigo-400"></i> 1. Quota Mặc Định Theo Loại Nhân Sự:
             </label>
             
-            <div class="flex flex-wrap items-center gap-4 pt-1">
-              <label class="flex items-center gap-2 cursor-pointer select-none font-semibold text-slate-700 dark:text-slate-300">
-                <input type="radio" :value="true" v-model="isUnlimitedPerShift" class="text-indigo-600 focus:ring-indigo-500 w-4 h-4 cursor-pointer">
-                <span>🟢 Không giới hạn số người</span>
-              </label>
-              <label class="flex items-center gap-2 cursor-pointer select-none font-semibold text-slate-700 dark:text-slate-300">
-                <input type="radio" :value="false" v-model="isUnlimitedPerShift" class="text-indigo-600 focus:ring-indigo-500 w-4 h-4 cursor-pointer">
-                <span>🔢 Giới hạn cụ thể</span>
-              </label>
+            <label class="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-300">
+              <input type="checkbox" v-model="isUnlimitedPerShift" class="rounded text-indigo-600">
+              Không giới hạn quota
+            </label>
+            <div v-if="!isUnlimitedPerShift" class="grid grid-cols-2 gap-3">
+              <label class="space-y-1 text-slate-600 dark:text-slate-300"><span>Thành viên chính thức</span><input type="number" min="0" max="100" v-model.number="localSettings.defaultCapacity.official" class="w-full border rounded-xl px-3 py-2 bg-white dark:bg-slate-900 dark:border-slate-700 dark:text-white font-bold"></label>
+              <label class="space-y-1 text-slate-600 dark:text-slate-300"><span>Cộng tác viên</span><input type="number" min="0" max="100" v-model.number="localSettings.defaultCapacity.collaborator" class="w-full border rounded-xl px-3 py-2 bg-white dark:bg-slate-900 dark:border-slate-700 dark:text-white font-bold"></label>
             </div>
-
-            <div v-if="!isUnlimitedPerShift" class="flex items-center gap-2 pt-1.5">
-              <span class="text-slate-600 dark:text-slate-400 font-medium">Tối đa:</span>
-              <input type="number" min="1" max="100" v-model.number="localSettings.maxPerShift"
-                     class="w-24 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-white rounded-xl px-3 py-1.5 font-black text-center focus:ring-2 focus:ring-indigo-500 focus:outline-none" />
-              <span class="text-slate-600 dark:text-slate-400 font-medium">người / ca trực</span>
-            </div>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400 italic">
-              {{ isUnlimitedPerShift ? '✓ Bất kỳ thành viên nào cũng có thể đăng ký ca mà không bị báo đầy (không giới hạn).' : `✓ Mỗi ca sẽ khóa khi đạt đủ ${localSettings.maxPerShift || 1} người đăng ký.` }}
-            </p>
+            <label class="block space-y-1 text-slate-600 dark:text-slate-300"><span class="font-semibold">Quy tắc dùng slot dư</span><select v-model="localSettings.borrowingPolicy" class="w-full border rounded-xl px-3 py-2 bg-white dark:bg-slate-900 dark:border-slate-700 dark:text-white"><option value="none">Không cho mượn slot giữa hai nhóm</option><option value="always">Cho dùng slot còn dư của nhóm kia</option></select></label>
           </div>
 
           <!-- 2. Cấu hình số ca trực tối đa mỗi người/ngày -->
@@ -106,7 +95,8 @@
 
             <div class="space-y-2">
               <div v-for="(st, idx) in localSettings.shiftTypes" :key="idx"
-                   class="p-2.5 bg-slate-50 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center gap-2">
+                   class="p-2.5 bg-slate-50 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2">
+                <div class="flex items-center gap-2">
                 <span class="w-6 text-center font-bold text-slate-400 text-[11px]">#{{ idx + 1 }}</span>
                 <input type="text" v-model="st.name" placeholder="Tên ca (VD: Ca 1, Ca Sáng)"
                        class="w-32 sm:w-36 border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-white rounded-lg px-2.5 py-1.5 font-bold focus:ring-2 focus:ring-indigo-500 focus:outline-none text-xs" />
@@ -118,7 +108,30 @@
                         title="Xóa ca này">
                   <i class="fa-solid fa-trash-can text-xs"></i>
                 </button>
+                </div>
+                <label class="flex items-center gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  <input type="checkbox" v-model="st.useCapacityOverride" class="rounded text-indigo-600"> Dùng quota riêng cho loại ca này
+                </label>
+                <div v-if="st.useCapacityOverride" class="grid grid-cols-2 gap-2 pl-8">
+                  <label>TV chính thức<input type="number" min="0" v-model.number="st.capacityOverride.official" class="w-full border rounded-lg px-2 py-1.5 bg-white dark:bg-slate-900 dark:border-slate-600 dark:text-white"></label>
+                  <label>Cộng tác viên<input type="number" min="0" v-model.number="st.capacityOverride.collaborator" class="w-full border rounded-lg px-2 py-1.5 bg-white dark:bg-slate-900 dark:border-slate-600 dark:text-white"></label>
+                </div>
               </div>
+            </div>
+          </div>
+
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <label class="font-bold text-slate-800 dark:text-slate-200">4. Ngoại Lệ Theo Ngày/Ca</label>
+              <button type="button" @click="addInstanceOverride" class="px-2.5 py-1 bg-amber-500 text-white rounded-lg font-bold text-[11px]">+ Thêm ngoại lệ</button>
+            </div>
+            <div v-for="(override, idx) in localSettings.instanceOverrides" :key="idx" class="grid grid-cols-2 gap-2 p-2.5 border rounded-xl dark:border-slate-700">
+              <input type="date" v-model="override.date" class="border rounded-lg px-2 py-1.5 dark:bg-slate-900 dark:border-slate-700 dark:text-white">
+              <select v-model="override.shiftId" class="border rounded-lg px-2 py-1.5 dark:bg-slate-900 dark:border-slate-700 dark:text-white"><option value="" disabled>Chọn ca</option><option v-for="st in localSettings.shiftTypes" :key="st.id || st.name" :value="st.id || st.name">{{ st.name }}</option></select>
+              <input type="number" min="0" v-model.number="override.capacity.official" placeholder="Quota TV" class="border rounded-lg px-2 py-1.5 dark:bg-slate-900 dark:border-slate-700 dark:text-white">
+              <input type="number" min="0" v-model.number="override.capacity.collaborator" placeholder="Quota CTV" class="border rounded-lg px-2 py-1.5 dark:bg-slate-900 dark:border-slate-700 dark:text-white">
+              <input type="text" v-model="override.reason" placeholder="Lý do override" class="col-span-2 border rounded-lg px-2 py-1.5 dark:bg-slate-900 dark:border-slate-700 dark:text-white">
+              <button type="button" @click="localSettings.instanceOverrides.splice(idx, 1)" class="col-span-2 text-rose-600 font-bold text-left">Xóa ngoại lệ</button>
             </div>
           </div>
         </div>
@@ -148,8 +161,11 @@ const props = defineProps(['show', 'shiftSettings']);
 const emit = defineEmits(['close', 'save', 'reset-default']);
 
 const localSettings = ref({
-  maxPerShift: 0,
-  maxPerDay: 0,
+  capacityMode: 'limited',
+  defaultCapacity: { official: 3, collaborator: 1 },
+  maxPerDay: 2,
+  borrowingPolicy: 'none',
+  instanceOverrides: [],
   shiftTypes: []
 });
 
@@ -159,7 +175,10 @@ const isUnlimitedPerDay = ref(true);
 const syncFromProps = () => {
   if (props.shiftSettings) {
     localSettings.value = JSON.parse(JSON.stringify(props.shiftSettings));
-    isUnlimitedPerShift.value = !localSettings.value.maxPerShift || localSettings.value.maxPerShift <= 0;
+    localSettings.value.defaultCapacity ||= { official: 3, collaborator: 1 };
+    localSettings.value.instanceOverrides ||= [];
+    localSettings.value.borrowingPolicy ||= 'none';
+    isUnlimitedPerShift.value = localSettings.value.capacityMode === 'unlimited';
     isUnlimitedPerDay.value = !localSettings.value.maxPerDay || localSettings.value.maxPerDay <= 0;
     if (!Array.isArray(localSettings.value.shiftTypes) || localSettings.value.shiftTypes.length === 0) {
       localSettings.value.shiftTypes = [
@@ -169,6 +188,11 @@ const syncFromProps = () => {
         { id: 'Ca 4', name: 'Ca 4', time: '15h20 - 17h00' }
       ];
     }
+    localSettings.value.shiftTypes = localSettings.value.shiftTypes.map(st => ({
+      ...st,
+      useCapacityOverride: Boolean(st.capacityOverride),
+      capacityOverride: st.capacityOverride || { ...localSettings.value.defaultCapacity }
+    }));
   }
 };
 
@@ -177,11 +201,7 @@ watch(() => props.show, (newVal) => {
 });
 
 watch(() => isUnlimitedPerShift.value, (isUnlim) => {
-  if (isUnlim) {
-    localSettings.value.maxPerShift = 0;
-  } else if (!localSettings.value.maxPerShift || localSettings.value.maxPerShift <= 0) {
-    localSettings.value.maxPerShift = 3;
-  }
+  localSettings.value.capacityMode = isUnlim ? 'unlimited' : 'limited';
 });
 
 watch(() => isUnlimitedPerDay.value, (isUnlim) => {
@@ -197,7 +217,18 @@ const addNewShiftRow = () => {
   localSettings.value.shiftTypes.push({
     id: `Ca ${nextNum}`,
     name: `Ca ${nextNum}`,
-    time: ''
+    time: '',
+    useCapacityOverride: false,
+    capacityOverride: { ...localSettings.value.defaultCapacity }
+  });
+};
+
+const addInstanceOverride = () => {
+  localSettings.value.instanceOverrides.push({
+    date: '',
+    shiftId: '',
+    capacity: { ...localSettings.value.defaultCapacity },
+    reason: ''
   });
 };
 
@@ -215,12 +246,30 @@ const handleResetDefault = () => {
 const handleSave = () => {
   const payload = {
     isRegistrationOpen: localSettings.value.isRegistrationOpen !== false,
-    maxPerShift: isUnlimitedPerShift.value ? 0 : Math.max(1, Number(localSettings.value.maxPerShift) || 3),
+    capacityMode: isUnlimitedPerShift.value ? 'unlimited' : 'limited',
+    defaultCapacity: {
+      official: Math.max(0, Number(localSettings.value.defaultCapacity.official) || 0),
+      collaborator: Math.max(0, Number(localSettings.value.defaultCapacity.collaborator) || 0)
+    },
     maxPerDay: isUnlimitedPerDay.value ? 0 : Math.max(1, Number(localSettings.value.maxPerDay) || 3),
+    borrowingPolicy: localSettings.value.borrowingPolicy === 'always' ? 'always' : 'none',
+    instanceOverrides: localSettings.value.instanceOverrides.filter(item => item.date && item.shiftId && item.reason.trim()).map(item => ({
+      date: item.date,
+      shiftId: item.shiftId,
+      capacity: {
+        official: Math.max(0, Number(item.capacity.official) || 0),
+        collaborator: Math.max(0, Number(item.capacity.collaborator) || 0)
+      },
+      reason: item.reason.trim()
+    })),
     shiftTypes: localSettings.value.shiftTypes.filter(st => st.name && st.name.trim()).map(st => ({
       id: st.name.trim(),
       name: st.name.trim(),
-      time: (st.time || '').trim()
+      time: (st.time || '').trim(),
+      capacityOverride: st.useCapacityOverride ? {
+        official: Math.max(0, Number(st.capacityOverride.official) || 0),
+        collaborator: Math.max(0, Number(st.capacityOverride.collaborator) || 0)
+      } : null
     }))
   };
   emit('save', payload);

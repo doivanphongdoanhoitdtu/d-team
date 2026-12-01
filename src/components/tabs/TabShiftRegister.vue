@@ -121,7 +121,7 @@
             <div class="flex items-center justify-between mt-1 text-[11px]" v-if="regForm.date">
               <span class="text-sky-600 dark:text-sky-400 font-medium">📅 {{ getWeekNameFromDate(regForm.date) }}</span>
               <span class="font-bold" :class="isRegDateFull ? 'text-rose-600' : 'text-emerald-600'">
-                {{ isRegDateFull ? '🔴 Đã kín toàn bộ ca' : ((!shiftSettings?.maxPerShift || shiftSettings.maxPerShift <= 0) ? '🟢 Không giới hạn' : `🟢 Đã kín ${getTakenShiftsCountForDate(regForm.date)}/${dynamicShiftTypes.length} ca`) }}
+                {{ isRegDateFull ? '🔴 Quota loại của bạn đã kín' : `🟢 Còn ca phù hợp (${dynamicShiftTypes.length - getTakenShiftsCountForDate(regForm.date)}/${dynamicShiftTypes.length})` }}
               </span>
             </div>
             <p v-if="currentUserRole !== 'admin' && regForm.date && regForm.date < todayDate" class="text-[11px] text-rose-600 font-bold mt-1">
@@ -145,7 +145,7 @@
                     :disabled="(currentUserRole !== 'admin' && shiftSettings?.isRegistrationOpen === false) || isRegDateFull || (currentUserRole !== 'admin' && regForm.date && regForm.date < todayDate)"
                     class="w-full border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-xs focus:ring-2 focus:ring-sky-500 focus:outline-none bg-white dark:bg-slate-900 dark:text-white font-medium disabled:opacity-50 disabled:cursor-not-allowed">
               <option v-for="st in dynamicShiftTypes" :key="st.id || st.name" :value="st.name || st.id" :disabled="isShiftFullOnDate(st.name || st.id, regForm.date)">
-                {{ st.name }} {{ st.time ? '(' + st.time + ')' : '' }} — [{{ getShiftSlotLabel(st.name || st.id, regForm.date) }}] {{ isShiftFullOnDate(st.name || st.id, regForm.date) ? '🔴 [FULL]' : '🟢 [Còn chỗ]' }}
+                {{ st.name }} {{ st.time ? '(' + st.time + ')' : '' }} — {{ getShiftSlotLabel(st.name || st.id, regForm.date) }} {{ isShiftFullOnDate(st.name || st.id, regForm.date) ? '🔴 [FULL]' : '🟢 [Còn chỗ]' }}
               </option>
             </select>
           </div>
@@ -156,7 +156,7 @@
                    :disabled="currentUserRole !== 'admin' && shiftSettings?.isRegistrationOpen === false"
                    class="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 dark:text-white rounded-lg p-2 text-xs focus:ring-2 focus:ring-sky-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed">
             <p class="text-[11px] text-amber-600 dark:text-amber-400 mt-1.5 font-semibold flex items-center gap-1">
-              <i class="fa-solid fa-circle-info"></i> Quy định: {{ (!shiftSettings?.maxPerShift || shiftSettings.maxPerShift <= 0) ? 'Không giới hạn số người/ca' : 'Tối đa ' + shiftSettings.maxPerShift + ' người/ca' }} • {{ (!shiftSettings?.maxPerDay || shiftSettings.maxPerDay <= 0) ? 'Không giới hạn số ca/ngày' : 'Tối đa ' + shiftSettings.maxPerDay + ' ca/ngày' }}
+              <i class="fa-solid fa-circle-info"></i> Quota tách riêng TV chính thức/CTV • {{ (!shiftSettings?.maxPerDay || shiftSettings.maxPerDay <= 0) ? 'Không giới hạn số ca/ngày' : 'Tối đa ' + shiftSettings.maxPerDay + ' ca/ngày' }}
             </p>
           </div>
 
@@ -277,6 +277,7 @@ const props = defineProps([
   'formatDate',
   'getWeekNameFromDate',
   'getShiftRegisteredCount',
+  'getShiftQuotaState',
   'isShiftFullOnDate',
   'isShiftTakenOnDate',
   'getTakenShiftsCountForDate',
@@ -340,11 +341,9 @@ const displayedRegistrations = computed(() => {
 });
 
 const getShiftSlotLabel = (shiftName, dateStr) => {
-  const count = props.getShiftRegisteredCount ? props.getShiftRegisteredCount(shiftName, dateStr) : 0;
-  const max = Number(props.shiftSettings?.maxPerShift) || 0;
-  if (max <= 0) {
-    return `${count} người (Không giới hạn)`;
-  }
-  return `${count}/${max} người`;
+  if (!props.getShiftQuotaState) return '';
+  const state = props.getShiftQuotaState(shiftName, dateStr, props.currentUserRole === 'admin' ? props.regForm?.memberId : props.loggedInMemberId);
+  if (state.snapshot.capacityMode === 'unlimited') return 'Không giới hạn';
+  return `TV ${state.usage.official}/${state.snapshot.capacity.official} · CTV ${state.usage.collaborator}/${state.snapshot.capacity.collaborator}`;
 };
 </script>

@@ -1,6 +1,7 @@
 import { ref, computed } from 'vue';
 import { useToast } from './useToast.js';
 import { normalizeMember } from '../domain/memberSchema.js';
+import { normalizeShiftSettings } from '../domain/shiftQuota.js';
 
 const isCloudConnected = ref(false);
 const hasFirebaseConfig = ref(true);
@@ -386,12 +387,7 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
                 if (snapshot.exists()) {
                     const data = snapshot.data();
                     if (data && shiftSettingsRef) {
-                        shiftSettingsRef.value = {
-                            isRegistrationOpen: data.isRegistrationOpen !== false,
-                            maxPerShift: typeof data.maxPerShift === 'number' ? data.maxPerShift : 0,
-                            maxPerDay: typeof data.maxPerDay === 'number' ? data.maxPerDay : 0,
-                            shiftTypes: Array.isArray(data.shiftTypes) && data.shiftTypes.length > 0 ? data.shiftTypes : shiftSettingsRef.value.shiftTypes
-                        };
+                        shiftSettingsRef.value = normalizeShiftSettings(data, shiftSettingsRef.value.shiftTypes);
                         localStorage.setItem('shift_settings', JSON.stringify(shiftSettingsRef.value));
                     }
                 } else {

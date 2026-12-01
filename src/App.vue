@@ -130,6 +130,7 @@
                             :formatDate="formatDate"
                             :getWeekNameFromDate="getWeekNameFromDate"
                             :getShiftRegisteredCount="getShiftRegisteredCount"
+                            :getShiftQuotaState="getShiftQuotaState"
                             :isShiftFullOnDate="isShiftFullOnDate"
                             :isShiftTakenOnDate="isShiftTakenOnDate"
                             :getTakenShiftsCountForDate="getTakenShiftsCountForDate"
@@ -395,7 +396,7 @@ const {
   selectedMonth, selectedWeek, todayDate,
   activeMember, getMemberName, getMemberDept, formatDate, getInitials,
   getWeekNumFromDate, getWeekNameFromDate, shiftForm, resetShiftForm, saveShift,
-  regForm, saveRegistration, getShiftRegisteredCount, isShiftFullOnDate, isShiftTakenOnDate, getTakenShiftsCountForDate, isRegDateFull,
+  regForm, saveRegistration, getShiftRegisteredCount, getShiftQuotaState, isShiftFullOnDate, isShiftTakenOnDate, getTakenShiftsCountForDate, isRegDateFull,
   leaveForm, availableRegisteredShifts, onLeaveMemberChange, onLeaveRegSelect,
   saveLeaveRequest, leaveStatusFilter, filteredLeaveRequests, pendingLeaveCount,
   updateLeaveStatus, historyFilter, searchedShifts, filteredRegistrations, confirmDeleteRegistration,
