@@ -5,7 +5,7 @@
         <h3 class="text-base font-bold text-slate-800 flex items-center gap-2">
           <i class="fa-solid fa-users text-indigo-600"></i> Quản Lý Danh Sách Thành Viên (MSSV)
         </h3>
-        <p class="text-xs text-slate-500 mt-0.5">Danh sách thành viên chính thức được phép truy cập và trực ca</p>
+        <p class="text-xs text-slate-500 mt-0.5">Quản lý độc lập vai trò, loại nhân sự, ban và trạng thái tài khoản</p>
       </div>
       <div class="flex flex-wrap items-center gap-2" v-if="currentUserRole === 'admin'">
         <button @click="$emit('push-cloud')" class="px-3.5 py-2 bg-sky-600 hover:bg-sky-700 active:scale-95 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1.5 cursor-pointer">
@@ -22,7 +22,7 @@
 
     <!-- Toolbar Filters -->
     <div class="bg-white p-3.5 sm:p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-center w-full md:w-auto flex-grow">
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2.5 items-center w-full md:w-auto flex-grow">
         <div class="relative">
           <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 pointer-events-none"><i class="fa-solid fa-magnifying-glass text-xs"></i></span>
           <input type="text" :value="memberFilterSearch" @input="$emit('update:memberFilterSearch', $event.target.value)" placeholder="Tìm theo tên hoặc MSSV..."
@@ -41,6 +41,22 @@
           </option>
         </select>
 
+        <select :value="memberFilterType" @change="$emit('update:memberFilterType', $event.target.value)"
+                class="border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-slate-50 min-h-[38px] cursor-pointer">
+          <option value="all">👥 Tất cả loại nhân sự</option>
+          <option value="official">Thành viên chính thức</option>
+          <option value="collaborator">Cộng tác viên</option>
+          <option value="legacy_unknown">Chưa xác định</option>
+        </select>
+
+        <select :value="memberFilterStatus" @change="$emit('update:memberFilterStatus', $event.target.value)"
+                class="border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-slate-50 min-h-[38px] cursor-pointer">
+          <option value="all">🔎 Tất cả trạng thái</option>
+          <option value="active">Đang hoạt động</option>
+          <option value="inactive">Tạm ngưng</option>
+          <option value="graduated">Đã tốt nghiệp</option>
+        </select>
+
         <select :value="memberFilterTarget" @change="$emit('update:memberFilterTarget', $event.target.value)"
                 class="border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-slate-50 min-h-[38px] cursor-pointer">
           <option value="all">🎯 Tất cả chỉ tiêu (10 ca/tháng)</option>
@@ -53,7 +69,7 @@
         <span class="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-xl text-xs font-extrabold border border-indigo-200">
           Hiển thị {{ filteredMembersList.length }} / {{ members.length }} Thành Viên
         </span>
-        <button v-if="memberFilterSearch || memberFilterDept !== 'all' || memberFilterTarget !== 'all'"
+        <button v-if="memberFilterSearch || memberFilterDept !== 'all' || memberFilterTarget !== 'all' || memberFilterType !== 'all' || memberFilterStatus !== 'all'"
                 @click="$emit('reset-filters')" class="text-xs text-rose-600 hover:text-rose-800 font-bold underline cursor-pointer">
           Đặt lại bộ lọc
         </button>
@@ -78,6 +94,10 @@
                         :class="m.role === 'admin' ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-600 border-slate-200'">
                     {{ m.role === 'admin' ? '👑 Admin' : '👤 User' }}
                   </span>
+                  <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold border"
+                        :class="m.memberType === 'collaborator' ? 'bg-cyan-50 text-cyan-700 border-cyan-200' : (m.memberType === 'official' ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-rose-50 text-rose-700 border-rose-200')">
+                    {{ getMemberTypeLabel(m.memberType) }}
+                  </span>
                 </div>
               </div>
             </div>
@@ -89,6 +109,12 @@
           </div>
 
           <div class="bg-slate-50 p-2.5 rounded-xl border border-slate-200 text-xs space-y-1.5">
+            <div class="flex items-center justify-between text-slate-600">
+              <span class="font-medium">Trạng thái:</span>
+              <span class="font-bold" :class="m.status === 'active' ? 'text-emerald-600' : (m.status === 'inactive' ? 'text-amber-600' : 'text-slate-500')">
+                {{ getMemberStatusLabel(m.status) }}
+              </span>
+            </div>
             <div class="flex items-center justify-between text-slate-600">
               <span class="font-medium">🎂 Ngày sinh:</span>
               <span class="font-bold text-slate-800">{{ m.dob ? formatDate(m.dob) : 'Chưa cập nhật' }}</span>
@@ -141,10 +167,14 @@ defineProps([
   'memberFilterSearch',
   'memberFilterDept',
   'memberFilterTarget',
+  'memberFilterType',
+  'memberFilterStatus',
   'filteredMembersList',
   'selectedMonth',
   'getInitials',
   'getDeptColorClass',
+  'getMemberTypeLabel',
+  'getMemberStatusLabel',
   'formatDate'
 ]);
 defineEmits([
@@ -155,6 +185,8 @@ defineEmits([
   'reset-filters',
   'update:memberFilterSearch',
   'update:memberFilterDept',
-  'update:memberFilterTarget'
+  'update:memberFilterTarget',
+  'update:memberFilterType',
+  'update:memberFilterStatus'
 ]);
 </script>

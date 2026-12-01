@@ -5,6 +5,7 @@ import { useHaptics } from './useHaptics.js';
 import { useNotifications } from './useNotifications.js';
 import { exportExcelFile } from '../utils/fileExport.js';
 import { sanitizeExcelRows } from '../utils/excelSafety.js';
+import { buildMemberSnapshot } from '../domain/memberSchema.js';
 
 const getSavedShifts = () => {
     try {
@@ -362,6 +363,7 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
         if (!pageNo || !sttNo) return showToast('Vui lòng nhập Trang số và STT sổ gốc!', 'error');
 
         const newId = 's_' + Date.now();
+        const shiftMember = findMemberObj(shiftForm.value.memberId);
         const shiftData = toPlainObject({
             id: newId,
             memberId: shiftForm.value.memberId,
@@ -371,6 +373,7 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
             sttNo: Number(shiftForm.value.sttNo),
             status: shiftForm.value.status,
             notes: shiftForm.value.notes || '',
+            memberSnapshot: buildMemberSnapshot(shiftMember || { id: shiftForm.value.memberId }),
             createdAt: new Date().toISOString()
         });
 
@@ -488,12 +491,14 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
         }
 
         const newId = 'r_' + Date.now();
+        const registrationMember = findMemberObj(mId);
         const regData = toPlainObject({
             id: newId,
             memberId: mId,
             date: rDate,
             shiftType: rShift,
             notes: regForm.value.notes || '',
+            memberSnapshot: buildMemberSnapshot(registrationMember || { id: mId }),
             createdAt: new Date().toISOString()
         });
 
@@ -588,6 +593,7 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
         const actName = foundReg?.activityName || '';
 
         const newId = 'l_' + Date.now();
+        const leaveMember = findMemberObj(leaveForm.value.memberId);
         const leaveData = toPlainObject({
             id: newId,
             regId: leaveForm.value.selectedRegId,
@@ -597,6 +603,7 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
             memberId: leaveForm.value.memberId,
             memberName: getMemberName(leaveForm.value.memberId),
             department: leaveForm.value.department || getMemberDept(leaveForm.value.memberId),
+            memberSnapshot: buildMemberSnapshot(leaveMember || { id: leaveForm.value.memberId }),
             shiftDate: leaveForm.value.shiftDate,
             shiftType: leaveForm.value.shiftType,
             reason: leaveForm.value.reason.trim(),
@@ -846,7 +853,7 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
             if (shiftDateMap[st] && shiftDateMap[st][d]) {
                 const mId = String(r.memberId || '').trim().toUpperCase();
                 const mObj = findMemberObj(mId) || (Array.isArray(currentMembers) ? currentMembers.find(m => String(m.id).toUpperCase() === mId) : null);
-                const name = r.memberName || mObj?.name || getMemberName(mId);
+                const name = r.memberSnapshot?.displayName || r.memberName || mObj?.name || getMemberName(mId);
                 shiftDateMap[st][d].push({
                     mssv: mId,
                     name: name

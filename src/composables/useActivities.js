@@ -5,6 +5,7 @@ import { useHaptics } from './useHaptics.js';
 import { useNotifications } from './useNotifications.js';
 import { exportExcelFile } from '../utils/fileExport.js';
 import { makeParticipationKey, sanitizeExcelRows } from '../utils/excelSafety.js';
+import { buildMemberSnapshot } from '../domain/memberSchema.js';
 
 // Local cache initialization for instant offline / reload UX
 let initActivities = [];
@@ -370,13 +371,14 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
         const appendDetailRow = (registration, checkIn) => {
             const memberId = normalizedId(registration?.memberId || checkIn?.memberId);
             const member = getMember(memberId);
+            const snapshot = registration?.memberSnapshot || checkIn?.memberSnapshot;
             const timestamp = checkIn?.formattedTime || (checkIn?.timestamp ? formatCheckInTime(checkIn.timestamp) : '—');
             detailRows.push([
                 detailRows.length,
                 memberId,
-                registration?.memberName || checkIn?.memberName || member?.name || memberId,
-                member?.memberType || member?.type || '—',
-                member?.department || '—',
+                snapshot?.displayName || registration?.memberName || checkIn?.memberName || member?.name || memberId,
+                snapshot?.memberType || member?.memberType || member?.type || '—',
+                snapshot?.departmentName || member?.department || '—',
                 formatDate(registration?.date || checkIn?.shiftDate || checkIn?.date || act.date),
                 registration?.shiftType || checkIn?.shiftType || '—',
                 registration ? (registration.status || 'Đã đăng ký') : 'Không có đăng ký',
@@ -397,12 +399,13 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
             if (!checkIn) {
                 const memberId = normalizedId(registration.memberId);
                 const member = getMember(memberId);
+                const snapshot = registration.memberSnapshot;
                 pendingRows.push([
                     pendingRows.length,
                     memberId,
-                    registration.memberName || member?.name || memberId,
-                    member?.memberType || member?.type || '—',
-                    member?.department || '—',
+                    snapshot?.displayName || registration.memberName || member?.name || memberId,
+                    snapshot?.memberType || member?.memberType || member?.type || '—',
+                    snapshot?.departmentName || member?.department || '—',
                     formatDate(registration.date || act.date),
                     registration.shiftType || '—',
                     registration.notes || '—'
@@ -548,7 +551,7 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
             const d = r.date;
             if (shiftDateMap[st] && shiftDateMap[st][d]) {
                 const mObj = members.find(m => String(m.id).toUpperCase() === String(r.memberId).toUpperCase());
-                const name = r.memberName || mObj?.name || r.memberId;
+                const name = r.memberSnapshot?.displayName || r.memberName || mObj?.name || r.memberId;
                 shiftDateMap[st][d].push({
                     mssv: String(r.memberId).trim().toUpperCase(),
                     name: name
@@ -676,6 +679,7 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
             activityId,
             memberId,
             memberName,
+            memberSnapshot: buildMemberSnapshot(memberObj || { id: memberId, name: memberName }),
             date,
             shiftType,
             notes: notes || '',
@@ -798,6 +802,7 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
             if (proofFileName) existing.proofFileName = proofFileName;
             if (proofFolderDate) existing.proofFolderDate = proofFolderDate;
             if (isAdminOperation) existing.adminCheckedIn = true;
+            if (!existing.memberSnapshot) existing.memberSnapshot = buildMemberSnapshot(memberObj || { id: memberId, name: memberName });
             persistLocal();
             await syncCheckInToCloud(existing);
             if (proofImage) {
@@ -814,6 +819,7 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
             activityId,
             memberId,
             memberName,
+            memberSnapshot: buildMemberSnapshot(memberObj || { id: memberId, name: memberName }),
             shiftType: shiftInfo?.shiftType || '',
             shiftDate: shiftInfo?.date || '',
             timestamp: new Date().toISOString(),
@@ -859,6 +865,7 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
             existing.leaveReason = leaveReason.trim();
             existing.leaveShifts = leaveShifts;
             existing.timestamp = new Date().toISOString();
+            if (!existing.memberSnapshot) existing.memberSnapshot = buildMemberSnapshot(memberObj || { id: memberId, name: memberName });
             persistLocal();
             await syncCheckInToCloud(existing);
             return showToast('Cập nhật đơn xin nghỉ hoạt động thành công! 📝');
@@ -869,6 +876,7 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
             activityId,
             memberId,
             memberName,
+            memberSnapshot: buildMemberSnapshot(memberObj || { id: memberId, name: memberName }),
             timestamp: new Date().toISOString(),
             status: 'leave',
             leaveReason: leaveReason.trim(),

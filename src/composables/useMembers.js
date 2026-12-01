@@ -1,12 +1,22 @@
 import { ref, computed } from 'vue';
 import { useToast } from './useToast.js';
+import {
+    MEMBER_SCHEMA_VERSION,
+    createDepartmentId,
+    getMemberStatusLabel,
+    getMemberTypeLabel,
+    normalizeMember,
+    normalizeMemberStatus,
+    normalizeMemberType,
+    validateMember
+} from '../domain/memberSchema.js';
 
 let initMembers = [];
 try {
     const saved = localStorage.getItem('local_members');
     if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) initMembers = parsed;
+        if (Array.isArray(parsed)) initMembers = parsed.map(normalizeMember);
     }
 } catch (e) {}
 
@@ -16,10 +26,15 @@ const departments = ref([]);
 const memberFilterSearch = ref('');
 const memberFilterDept = ref('all');
 const memberFilterTarget = ref('all');
+const memberFilterType = ref('all');
+const memberFilterStatus = ref('all');
 
 const showMemberModal = ref(false);
 const editingMember = ref(null);
-const memberForm = ref({ id: '', name: '', department: '', dob: '', role: 'member', targetShifts: 10 });
+const memberForm = ref({
+    id: '', name: '', department: '', departmentId: '', dob: '', role: 'member',
+    memberType: 'official', status: 'active', targetShifts: 10, schemaVersion: MEMBER_SCHEMA_VERSION
+});
 const showBatchModal = ref(false);
 const batchText = ref('');
 const deleteModal = ref({ show: false, title: '', message: '', action: null });
@@ -66,6 +81,8 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         memberFilterSearch.value = '';
         memberFilterDept.value = 'all';
         memberFilterTarget.value = 'all';
+        memberFilterType.value = 'all';
+        memberFilterStatus.value = 'all';
     };
 
     const getDeptColorClass = (dept) => {
@@ -95,6 +112,14 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
             list = list.filter(m => m.department === memberFilterDept.value);
         }
 
+        if (memberFilterType.value !== 'all') {
+            list = list.filter(m => m.memberType === memberFilterType.value);
+        }
+
+        if (memberFilterStatus.value !== 'all') {
+            list = list.filter(m => m.status === memberFilterStatus.value);
+        }
+
         if (memberFilterTarget.value !== 'all') {
             list = list.filter(m => {
                 const actualCnt = shiftsRef && selectedMonthRef && selectedMonthRef.value ? shiftsRef.value.filter(s => s.memberId === m.id && s.date && s.date.substring(0, 7) === selectedMonthRef.value).length : 0;
@@ -119,10 +144,14 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         if (role !== 'admin') return showToast('Chỉ Quản trị viên mới có quyền quản lý thành viên!', 'error');
         if (m) {
             editingMember.value = m;
-            memberForm.value = { ...m, role: m.role || 'member', targetShifts: 10 };
+            memberForm.value = { ...normalizeMember(m), targetShifts: m.targetShifts || 10 };
         } else {
             editingMember.value = null;
-            memberForm.value = { id: '', name: '', department: 'Ban Điều hành', dob: '', role: 'member', targetShifts: 10 };
+            memberForm.value = {
+                id: '', name: '', department: '', departmentId: '', dob: '', role: 'member',
+                memberType: 'official', status: 'active', targetShifts: 10,
+                schemaVersion: MEMBER_SCHEMA_VERSION
+            };
         }
         showMemberModal.value = true;
     };
@@ -133,15 +162,29 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         if (!memberForm.value.id || !memberForm.value.id.trim()) return showToast('Vui lòng nhập MSSV (ID)!', 'error');
         if (!memberForm.value.name || !memberForm.value.name.trim()) return showToast('Vui lòng nhập Họ tên!', 'error');
 
-        const mId = memberForm.value.id.trim();
-        const mData = toPlainObject({
+        const mId = memberForm.value.id.trim().toUpperCase();
+        const previousMember = members.value.find(m => m.id === mId);
+        const now = new Date().toISOString();
+        const mData = toPlainObject(normalizeMember({
+            ...memberForm.value,
             id: mId,
             name: memberForm.value.name.trim(),
-            department: memberForm.value.department || 'Ban Điều hành',
+            department: memberForm.value.department.trim(),
+            departmentId: createDepartmentId(memberForm.value.department),
             dob: memberForm.value.dob || '',
             role: memberForm.value.role || 'member',
-            targetShifts: 10
-        });
+            memberType: memberForm.value.memberType,
+            status: memberForm.value.status,
+            targetShifts: Number(memberForm.value.targetShifts) || 10,
+            createdAt: previousMember?.createdAt || now,
+            updatedAt: now,
+            schemaVersion: MEMBER_SCHEMA_VERSION,
+            migrationStatus: 'ready'
+        }));
+        const validationErrors = validateMember(mData);
+        if (validationErrors.length > 0) {
+            return showToast(`Không thể lưu thành viên: ${validationErrors.join('; ')}`, 'error');
+        }
 
         const idx = members.value.findIndex(m => m.id === mId);
         if (idx !== -1) members.value[idx] = mData;
@@ -161,7 +204,10 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
                     await setDoc(adminRefDoc, {
                         id: mId,
                         name: mData.name,
-                        department: mData.department || 'Ban Điều hành',
+                        department: mData.department,
+                        departmentId: mData.departmentId,
+                        memberType: mData.memberType,
+                        status: mData.status,
                         role: 'admin',
                         targetShifts: 10,
                         password: adminPwd
@@ -216,33 +262,66 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         const role = getRole();
         if (role !== 'admin') return showToast('Chỉ Quản trị viên mới có quyền!', 'error');
         if (!batchText.value || !batchText.value.trim()) return showToast('Vui lòng dán danh sách!', 'error');
-        const lines = batchText.value.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-        let count = 0;
+        const lines = batchText.value.split('\n').map(l => l.trim()).filter(Boolean);
+        const parsedMembers = [];
+        const errors = [];
+        const seenIds = new Set();
 
-        for (const line of lines) {
-            const parts = line.split(/[\t,;|]/).map(p => p.trim());
-            if (parts.length >= 2) {
-                const mId = parts[0];
-                const mName = parts[1];
-                const mDept = parts[2] || 'Ban Điều hành';
-                const mData = { id: mId, name: mName, department: mDept, role: 'member', targetShifts: 10 };
+        lines.forEach((line, index) => {
+            const parts = (line.includes('\t') ? line.split('\t') : line.split(/[;,|]/)).map(p => p.trim());
+            if (index === 0 && /^(mssv|id)$/i.test(parts[0])) return;
+            if (parts.length < 5) {
+                errors.push(`Dòng ${index + 1}: cần đủ MSSV, họ tên, ban, loại nhân sự và trạng thái`);
+                return;
+            }
 
-                const idx = members.value.findIndex(m => m.id === mId);
-                if (idx !== -1) members.value[idx] = mData;
-                else members.value.push(mData);
+            const member = normalizeMember({
+                id: parts[0].toUpperCase(),
+                name: parts[1],
+                department: parts[2],
+                departmentId: createDepartmentId(parts[2]),
+                memberType: normalizeMemberType(parts[3]),
+                status: normalizeMemberStatus(parts[4]),
+                role: 'member',
+                targetShifts: 10,
+                schemaVersion: MEMBER_SCHEMA_VERSION,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+            });
+            const rowErrors = validateMember(member);
+            const rawStatus = String(parts[4] || '').trim().toLowerCase();
+            if (!['active', 'đang hoạt động', 'inactive', 'tạm ngưng', 'graduated', 'đã tốt nghiệp'].includes(rawStatus)) {
+                rowErrors.push('Trạng thái không hợp lệ');
+            }
+            if (seenIds.has(member.id)) rowErrors.push('MSSV bị lặp trong danh sách nhập');
+            seenIds.add(member.id);
+            if (rowErrors.length > 0) errors.push(`Dòng ${index + 1}: ${rowErrors.join('; ')}`);
+            else parsedMembers.push(member);
+        });
 
-                if (window.firebaseDb && window.FirebaseSDK) {
-                    try {
-                        const { collection, doc, setDoc } = window.FirebaseSDK;
-                        await setDoc(doc(collection(window.firebaseDb, 'members'), mId), mData, { merge: true });
-                    } catch (e) { }
+        if (errors.length > 0) {
+            return showToast(`Không nhập dữ liệu. ${errors.slice(0, 3).join(' | ')}${errors.length > 3 ? ` | Và ${errors.length - 3} lỗi khác` : ''}`, 'error');
+        }
+
+        for (const mData of parsedMembers) {
+            const existing = members.value.find(m => m.id === mData.id);
+            if (existing?.createdAt) mData.createdAt = existing.createdAt;
+            const idx = members.value.findIndex(m => m.id === mData.id);
+            if (idx !== -1) members.value[idx] = mData;
+            else members.value.push(mData);
+
+            if (window.firebaseDb && window.FirebaseSDK) {
+                try {
+                    const { collection, doc, setDoc } = window.FirebaseSDK;
+                    await setDoc(doc(collection(window.firebaseDb, 'members'), mData.id), mData, { merge: true });
+                } catch (e) {
+                    console.warn(`Không thể đồng bộ thành viên ${mData.id}:`, e);
                 }
-                count++;
             }
         }
 
         localStorage.setItem('local_members', JSON.stringify(members.value));
-        showToast(`Đã nhập thành công ${count} thành viên!`);
+        showToast(`Đã nhập thành công ${parsedMembers.length} thành viên!`);
         showBatchModal.value = false;
     };
 
@@ -250,7 +329,8 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         if (!window.firebaseDb || !window.FirebaseSDK) return showToast('Chưa kết nối Cloud Firestore!', 'error');
         try {
             const { collection, doc, setDoc, deleteDoc } = window.FirebaseSDK;
-            for (const m of members.value) {
+            for (const rawMember of members.value) {
+                const m = normalizeMember(rawMember);
                 await setDoc(doc(collection(window.firebaseDb, 'members'), m.id), toPlainObject(m), { merge: true });
                 const adminRefDoc = doc(collection(window.firebaseDb, 'admin_accounts'), m.id);
                 if (m.role === 'admin') {
@@ -258,7 +338,10 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
                     await setDoc(adminRefDoc, {
                         id: m.id,
                         name: m.name,
-                        department: m.department || 'Ban Điều hành',
+                        department: m.department,
+                        departmentId: m.departmentId || createDepartmentId(m.department),
+                        memberType: m.memberType || 'legacy_unknown',
+                        status: m.status || 'active',
                         role: 'admin',
                         targetShifts: 10,
                         password: adminPwd
@@ -280,8 +363,12 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         memberFilterSearch,
         memberFilterDept,
         memberFilterTarget,
+        memberFilterType,
+        memberFilterStatus,
         resetMemberFilters,
         getDeptColorClass,
+        getMemberTypeLabel,
+        getMemberStatusLabel,
         filteredMembersList,
         showMemberModal,
         editingMember,

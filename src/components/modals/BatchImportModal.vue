@@ -9,12 +9,13 @@
           <button @click="$emit('close')" class="text-slate-400 hover:text-slate-600"><i class="fa-solid fa-xmark text-lg"></i></button>
         </div>
         <div class="text-xs text-slate-600 space-y-2">
-          <p class="font-semibold text-slate-800">Định dạng mỗi dòng (MSSV [Tab/Dấu phẩy] Họ tên [Tab/Dấu phẩy] Ban):</p>
+          <p class="font-semibold text-slate-800">Định dạng mỗi dòng, ưu tiên phân tách bằng phím Tab:</p>
+          <p>MSSV · Họ tên · Ban · Loại nhân sự · Trạng thái</p>
           <div class="bg-slate-50 p-2.5 rounded-xl border border-slate-200 font-mono text-[11px] text-slate-700">
-            20210001 Nguyễn Văn An Ban Hành chính<br>
-            20210002 Trần Thị Bình Ban Nhân sự<br>
-            20210003 Lê Hoàng Cường Ban Truyền thông
+            20210001&nbsp;&nbsp;Nguyễn Văn An&nbsp;&nbsp;Ban Hành chính&nbsp;&nbsp;official&nbsp;&nbsp;active<br>
+            20210002&nbsp;&nbsp;Trần Thị Bình&nbsp;&nbsp;Ban Nhân sự&nbsp;&nbsp;collaborator&nbsp;&nbsp;active
           </div>
+          <p class="text-[11px] text-slate-500">Giá trị hỗ trợ: official/collaborator và active/inactive/graduated. Toàn bộ danh sách được kiểm tra trước khi ghi.</p>
           <textarea :value="batchText" @input="$emit('update:batchText', $event.target.value)" rows="6" placeholder="Dán danh sách từ Excel hoặc Word tại đây..."
                     class="w-full border border-slate-300 rounded-xl p-3 font-mono text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"></textarea>
         </div>

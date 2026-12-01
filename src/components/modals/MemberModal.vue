@@ -1,7 +1,7 @@
 <template>
   <Transition name="modal-fade">
     <div v-if="show" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4">
+      <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
         <div class="flex justify-between items-center border-b border-slate-100 pb-3">
           <h3 class="font-bold text-slate-800 text-base flex items-center gap-2">
             <i class="fa-solid fa-user-gear text-indigo-600"></i> {{ editingMember ? 'Chỉnh Sửa Thành Viên' : 'Thêm Thành Viên Mới' }}
@@ -48,11 +48,30 @@
           </div>
 
           <div>
+            <label class="block text-xs font-semibold text-slate-700 uppercase mb-1">Loại Nhân Sự <span class="text-red-500">*</span></label>
+            <select v-model="memberForm.memberType" required class="w-full border border-slate-300 rounded-lg p-2.5 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white font-semibold">
+              <option value="official">Thành viên chính thức</option>
+              <option value="collaborator">Cộng tác viên</option>
+              <option v-if="memberForm.memberType === 'legacy_unknown'" value="legacy_unknown" disabled>Chưa xác định — cần cập nhật</option>
+            </select>
+            <p v-if="memberForm.memberType === 'legacy_unknown'" class="text-[11px] text-rose-600 mt-1 font-semibold">Dữ liệu cũ chưa xác định loại nhân sự. Vui lòng chọn lại trước khi lưu.</p>
+          </div>
+
+          <div>
             <label class="block text-xs font-semibold text-slate-700 uppercase mb-1">Vai Trò Hệ Thống <span class="text-red-500">*</span></label>
             <select v-model="memberForm.role" required class="w-full border border-slate-300 rounded-lg p-2.5 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none font-bold"
                     :class="memberForm.role === 'admin' ? 'bg-amber-50 text-amber-900 border-amber-400' : 'bg-indigo-50 text-indigo-900 border-indigo-300'">
               <option value="member">👤 Thành Viên</option>
               <option value="admin">👑 Quản Trị Viên</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 uppercase mb-1">Trạng Thái Tài Khoản <span class="text-red-500">*</span></label>
+            <select v-model="memberForm.status" required class="w-full border border-slate-300 rounded-lg p-2.5 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white font-semibold">
+              <option value="active">Đang hoạt động</option>
+              <option value="inactive">Tạm ngưng</option>
+              <option value="graduated">Đã tốt nghiệp</option>
             </select>
           </div>
 

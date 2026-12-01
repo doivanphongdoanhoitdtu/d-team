@@ -226,10 +226,14 @@
                           v-model:memberFilterSearch="memberFilterSearch"
                           v-model:memberFilterDept="memberFilterDept"
                           v-model:memberFilterTarget="memberFilterTarget"
+                          v-model:memberFilterType="memberFilterType"
+                          v-model:memberFilterStatus="memberFilterStatus"
                           :filteredMembersList="filteredMembersList"
                           :selectedMonth="selectedMonth"
                           :getInitials="getInitials"
                           :getDeptColorClass="getDeptColorClass"
+                          :getMemberTypeLabel="getMemberTypeLabel"
+                          :getMemberStatusLabel="getMemberStatusLabel"
                           :formatDate="formatDate"
                           @push-cloud="pushAllMembersToCloud"
                           @open-batch="openBatchModal"
@@ -369,8 +373,9 @@ const { isLoggedIn, loginRole, loginForm, currentUserRole, loggedInMemberId, adm
 
 const membersModule = useMembers(currentUserRole, loggedInMemberId, null, null, null);
 const {
-  members, departments, addDepartment, memberFilterSearch, memberFilterDept, memberFilterTarget, resetMemberFilters,
-  getDeptColorClass, filteredMembersList, showMemberModal, editingMember, memberForm,
+  members, departments, addDepartment, memberFilterSearch, memberFilterDept, memberFilterTarget,
+  memberFilterType, memberFilterStatus, resetMemberFilters,
+  getDeptColorClass, getMemberTypeLabel, getMemberStatusLabel, filteredMembersList, showMemberModal, editingMember, memberForm,
   openMemberModal, saveMember, confirmDeleteMember, showBatchModal, batchText,
   openBatchModal, saveBatchMembers, pushAllMembersToCloud, deleteModal
 } = membersModule;
@@ -768,8 +773,9 @@ const exportToExcel = async ({ rows = [], dataSource = 'shifts' } = {}) => {
   const dataToExport = sanitizeExcelRecords(listToExport.map((s, idx) => ({
     'STT Báo Cáo': idx + 1,
     'MSSV': s.memberId,
-    'Họ Và Tên': getMemberName(s.memberId),
-    'Ban Hoạt Động': getMemberDept(s.memberId),
+    'Họ Và Tên': s.memberSnapshot?.displayName || getMemberName(s.memberId),
+    'Loại Nhân Sự': getMemberTypeLabel(s.memberSnapshot?.memberType || 'legacy_unknown'),
+    'Ban Hoạt Động': s.memberSnapshot?.departmentName || getMemberDept(s.memberId),
     'Ngày Trực': formatDate(s.date),
     'Ca Trực': s.shiftType,
     'Trang Số Gốc': s.pageNo || '—',
@@ -783,6 +789,7 @@ const exportToExcel = async ({ rows = [], dataSource = 'shifts' } = {}) => {
     { wch: 14 }, // STT Báo Cáo
     { wch: 14 }, // MSSV
     { wch: 25 }, // Họ Và Tên
+    { wch: 20 }, // Loại Nhân Sự
     { wch: 22 }, // Ban Hoạt Động
     { wch: 14 }, // Ngày Trực
     { wch: 12 }, // Ca Trực

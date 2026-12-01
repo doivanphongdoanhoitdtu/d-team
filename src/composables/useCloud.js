@@ -1,5 +1,6 @@
 import { ref, computed } from 'vue';
 import { useToast } from './useToast.js';
+import { normalizeMember } from '../domain/memberSchema.js';
 
 const isCloudConnected = ref(false);
 const hasFirebaseConfig = ref(true);
@@ -180,12 +181,12 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
                     const canonicalId = String(rawId).trim().toUpperCase();
                     const name = extractNameFromData(data, canonicalId);
 
-                    const memberObj = {
+                    const memberObj = normalizeMember({
                         ...data,
                         id: canonicalId,
                         name: name,
                         docId: docSnap.id
-                    };
+                    });
 
                     if (map.has(canonicalId)) {
                         const existing = map.get(canonicalId);

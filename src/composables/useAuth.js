@@ -67,6 +67,10 @@ export function useAuth(membersRef) {
             return showToast(`Mã số sinh viên ${upperId} không tồn tại trong danh sách thành viên Cloud!`, 'error');
         }
 
+        if (cloudMember && cloudMember.status && cloudMember.status !== 'active') {
+            return showToast('Tài khoản này hiện không ở trạng thái hoạt động!', 'error');
+        }
+
         // Canonical Member ID (e.g. 025H0180 / 42300016 / C2300023)
         const canonicalId = cloudMember ? (cloudMember.id || cloudMember.mssv || upperId) : upperId;
 
@@ -82,12 +86,8 @@ export function useAuth(membersRef) {
             const isPasswordCorrect = (pwd === formulaPassword) || (cloudPassword && pwd === cloudPassword) || (isSuperAdmin && (pwd === 'DVPADMINBDH' || pwd === formulaPassword));
 
             // Check if member has Admin role in Cloud members list OR is super admin
-            const isCloudAdminRole = cloudMember && (
-                cloudMember.role === 'admin' || 
-                cloudMember.department === 'Ban Điều hành' ||
-                (cloudMember.department && cloudMember.department.toLowerCase().includes('điều hành')) ||
-                (cloudMember.department && cloudMember.department.toLowerCase().includes('bđh'))
-            );
+            // Department and memberType are profile attributes, never sources of role.
+            const isCloudAdminRole = cloudMember?.role === 'admin';
 
             const isAuthorizedAdmin = isSuperAdmin || Boolean(isCloudAdminRole);
 
