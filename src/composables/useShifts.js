@@ -18,6 +18,12 @@ import {
     resolveQuotaAllocation,
     resolveQuotaSnapshot
 } from '../domain/shiftQuota.js';
+import {
+    evaluateCheckInWindow,
+    getPunctualityLabel,
+    makeCheckInId,
+    resolveScheduleSnapshot
+} from '../domain/shiftAttendance.js';
 
 const getSavedShifts = () => {
     try {
@@ -337,7 +343,8 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
         pageNo: '',
         sttNo: '',
         status: 'Đúng giờ',
-        notes: ''
+        notes: '',
+        manualReason: ''
     });
 
     const resetShiftForm = () => {
@@ -349,84 +356,148 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
             pageNo: '',
             sttNo: '',
             status: 'Đúng giờ',
-            notes: ''
+            notes: '',
+            manualReason: ''
         };
     };
 
     const saveShift = async () => {
-        const { memberId, date, shiftType, pageNo, sttNo, status, notes } = shiftForm.value;
+        const isAdmin = currentUserRoleRef?.value === 'admin';
+        const memberId = isAdmin ? shiftForm.value.memberId : loggedInMemberIdRef?.value;
+        const date = isAdmin ? shiftForm.value.date : todayDate.value;
+        const shiftType = shiftForm.value.shiftType;
         if (!memberId) return showToast('Vui lòng chọn Thành Viên Trực!', 'error');
-        if (!date) return showToast('Vui lòng chọn Ngày Trực!', 'error');
-
-        const isAdmin = currentUserRoleRef && currentUserRoleRef.value === 'admin';
-
-        // Quy định điểm danh:
-        // - Thành viên thường: Cố định 1 ngày duy nhất (hôm nay) và phải là ca đã đăng ký trước
-        // - Quản trị viên (Admin): Được phép chỉnh tất cả các ngày (điểm danh hộ/bù cho các ngày trước đó)
-        if (!isAdmin) {
-            // Rule 1: Must be TODAY DATE ONLY (cannot check-in early for tomorrow or late for past dates)
-            if (date !== todayDate.value) {
-                if (date < todayDate.value) {
-                    return showToast(`⚠️ Đã quá hạn điểm danh! Không được điểm danh trễ cho ngày đã qua (${formatDate(date)}).`, 'error');
-                } else {
-                    return showToast(`⚠️ Chưa đến ngày trực! Không được điểm danh trước cho ngày tương lai (${formatDate(date)}).`, 'error');
-                }
-            }
-
-            // Rule 2: Must be a shift that was REGISTERED IN ADVANCE by this member!
-            const isRegistered = registrations.value.some(r =>
-                r.memberId && r.memberId.toString().toLowerCase() === memberId.toString().toLowerCase() &&
-                r.date === date &&
-                r.shiftType === shiftType
-            );
-
-            if (!isRegistered) {
-                const mName = getMemberName(memberId);
-                return showToast(`⚠️ Thành viên ${mName} chưa đăng ký ${shiftType} ngày ${formatDate(date)}! Chỉ được điểm danh cho các ca đã đăng ký trước.`, 'error');
-            }
-
-            // Rule 3: Cannot check in multiple times for the same shift today!
-            const isAlreadyCheckedIn = shifts.value.some(s =>
-                s.memberId && s.memberId.toString().toLowerCase() === memberId.toString().toLowerCase() &&
-                s.date === date &&
-                s.shiftType === shiftType
-            );
-            if (isAlreadyCheckedIn) {
-                return showToast(`⚠️ Ca trực ${shiftType} ngày hôm nay (${formatDate(date)}) đã được bạn điểm danh rồi!`, 'error');
-            }
+        if (!date || !shiftType) return showToast('Vui lòng chọn ngày và ca trực!', 'error');
+        if (!isAdmin && date !== todayDate.value) return showToast('Thành viên chỉ được điểm danh ca của ngày hôm nay!', 'error');
+        if (isAdmin && !String(shiftForm.value.manualReason || '').trim()) {
+            return showToast('Admin phải nhập lý do khi điểm danh hộ hoặc điểm danh bù!', 'error');
         }
 
-        if (!pageNo || !sttNo) return showToast('Vui lòng nhập Trang số và STT sổ gốc!', 'error');
+        const registration = registrations.value.find(item =>
+            String(item.memberId || '').toUpperCase() === String(memberId).toUpperCase() &&
+            item.date === date && item.shiftType === shiftType &&
+            !['cancelled', 'leave_approved'].includes(item.status)
+        );
+        if (!registration) return showToast('Không tìm thấy registration hợp lệ cho thành viên/ngày/ca này!', 'error');
 
-        const newId = 's_' + Date.now();
-        const shiftMember = findMemberObj(shiftForm.value.memberId);
-        const shiftData = toPlainObject({
-            id: newId,
-            memberId: shiftForm.value.memberId,
-            date: shiftForm.value.date,
-            shiftType: shiftForm.value.shiftType,
-            pageNo: Number(shiftForm.value.pageNo),
-            sttNo: Number(shiftForm.value.sttNo),
-            status: shiftForm.value.status,
+        const checkInId = makeCheckInId(registration.id);
+        if (shifts.value.some(item => item.id === checkInId || item.registrationId === registration.id)) {
+            return showToast('Registration này đã được điểm danh!', 'error');
+        }
+
+        const scheduleSnapshot = resolveScheduleSnapshot(shiftTypes.value, date, shiftType, shiftSettings.value.checkInWindow);
+        if (!scheduleSnapshot) return showToast('Ca trực chưa có khung giờ hợp lệ để điểm danh!', 'error');
+        const windowResult = isAdmin
+            ? { allowed: true, punctualityStatus: 'not_applicable' }
+            : evaluateCheckInWindow(scheduleSnapshot, new Date());
+        if (!windowResult.allowed) {
+            const message = windowResult.reason === 'CHECK_IN_NOT_OPEN'
+                ? 'Chưa đến giờ mở điểm danh!'
+                : 'Đã quá giờ điểm danh cho ca này!';
+            return showToast(message, 'error');
+        }
+        if (!window.firebaseDb || !window.FirebaseSDK) {
+            return showToast('Không thể xác minh thời gian máy chủ. Vui lòng kết nối Cloud để điểm danh!', 'error');
+        }
+
+        const shiftMember = findMemberObj(memberId);
+        const now = new Date().toISOString();
+        const baseCheckIn = {
+            id: checkInId,
+            registrationId: registration.id,
+            instanceId: registration.instanceId || makeShiftInstanceId(date, shiftType),
+            memberId,
+            memberSnapshot: registration.memberSnapshot || buildMemberSnapshot(shiftMember || { id: memberId }),
+            date,
+            shiftType,
+            presenceStatus: 'present',
+            punctualityStatus: windowResult.punctualityStatus,
+            completionStatus: 'completed',
+            method: isAdmin ? 'admin_manual' : 'self_web',
+            checkedBy: loggedInMemberIdRef?.value || memberId,
+            manualReason: isAdmin ? String(shiftForm.value.manualReason).trim() : '',
+            scheduleSnapshot,
+            timeTrust: 'server_recorded_client_classified',
+            pageNo: shiftForm.value.pageNo ? Number(shiftForm.value.pageNo) : null,
+            sttNo: shiftForm.value.sttNo ? Number(shiftForm.value.sttNo) : null,
+            bookReference: {
+                pageNo: shiftForm.value.pageNo ? Number(shiftForm.value.pageNo) : null,
+                rowNo: shiftForm.value.sttNo ? Number(shiftForm.value.sttNo) : null,
+                status: 'unverified'
+            },
+            status: getPunctualityLabel(windowResult.punctualityStatus),
             notes: shiftForm.value.notes || '',
-            memberSnapshot: buildMemberSnapshot(shiftMember || { id: shiftForm.value.memberId }),
-            createdAt: new Date().toISOString()
-        });
+            createdAt: now,
+            schemaVersion: 2
+        };
 
-        if (window.firebaseDb && window.FirebaseSDK) {
-            try {
-                const { collection, doc, setDoc } = window.FirebaseSDK;
-                await setDoc(doc(collection(window.firebaseDb, 'shifts'), newId), shiftData);
-                showToast('Đã ghi nhận ca trực & Đồng bộ Cloud!');
-                resetShiftForm();
-            } catch (err) {
-                shifts.value.unshift(shiftData);
-                resetShiftForm();
-            }
-        } else {
-            shifts.value.unshift(shiftData);
-            showToast('Đã lưu ca trực!');
+        try {
+            const { doc, runTransaction, serverTimestamp } = window.FirebaseSDK;
+            if (!runTransaction) throw new Error('TRANSACTION_SDK_UNAVAILABLE');
+            const registrationRef = doc(window.firebaseDb, 'registrations', registration.id);
+            const checkInRef = doc(window.firebaseDb, 'shifts', checkInId);
+            const instanceRef = doc(window.firebaseDb, 'shift_instances', baseCheckIn.instanceId);
+            const auditRef = doc(window.firebaseDb, 'audit_logs', `checkin_${checkInId}_${Date.now()}`);
+
+            await runTransaction(window.firebaseDb, async transaction => {
+                const [registrationDoc, checkInDoc, instanceDoc] = await Promise.all([
+                    transaction.get(registrationRef),
+                    transaction.get(checkInRef),
+                    transaction.get(instanceRef)
+                ]);
+                if (!registrationDoc.exists()) throw new Error('REGISTRATION_NOT_FOUND');
+                const cloudRegistration = registrationDoc.data();
+                if (['cancelled', 'leave_approved'].includes(cloudRegistration.status)) throw new Error('REGISTRATION_NOT_ACTIVE');
+                if (checkInDoc.exists()) throw new Error('ALREADY_CHECKED_IN');
+
+                const effectiveSchedule = instanceDoc.data()?.scheduleSnapshot || scheduleSnapshot;
+                const effectiveWindowResult = isAdmin
+                    ? windowResult
+                    : evaluateCheckInWindow(effectiveSchedule, new Date());
+                if (!effectiveWindowResult.allowed) throw new Error(effectiveWindowResult.reason);
+                const serverValue = serverTimestamp ? serverTimestamp() : now;
+                const checkInData = {
+                    ...baseCheckIn,
+                    scheduleSnapshot: effectiveSchedule,
+                    punctualityStatus: effectiveWindowResult.punctualityStatus,
+                    status: getPunctualityLabel(effectiveWindowResult.punctualityStatus),
+                    checkedInAt: serverValue,
+                    recordedAt: serverValue,
+                    createdAt: serverValue
+                };
+                transaction.set(checkInRef, checkInData);
+                transaction.update(registrationRef, {
+                    status: 'completed',
+                    checkInId,
+                    completedAt: serverValue,
+                    updatedAt: serverValue
+                });
+                if (isAdmin) {
+                    transaction.set(auditRef, {
+                        action: 'shift_checkin_manual',
+                        registrationId: registration.id,
+                        checkInId,
+                        actorId: loggedInMemberIdRef?.value || 'admin',
+                        reason: baseCheckIn.manualReason,
+                        effectiveDate: date,
+                        recordedAt: serverValue
+                    });
+                }
+            });
+
+            shifts.value.unshift(baseCheckIn);
+            showToast(`Điểm danh thành công: ${baseCheckIn.status}!`);
             resetShiftForm();
+        } catch (error) {
+            const messages = {
+                ALREADY_CHECKED_IN: 'Registration này đã được điểm danh!',
+                REGISTRATION_NOT_FOUND: 'Registration không còn tồn tại!',
+                REGISTRATION_NOT_ACTIVE: 'Registration đã hủy hoặc đã được duyệt nghỉ!',
+                CHECK_IN_NOT_OPEN: 'Chưa đến giờ mở điểm danh!',
+                CHECK_IN_CLOSED: 'Đã quá giờ điểm danh!',
+                TRANSACTION_SDK_UNAVAILABLE: 'Firebase SDK chưa hỗ trợ transaction. Hãy tải lại trang!'
+            };
+            showToast(messages[error.message] || `Không thể điểm danh: ${error.message || 'Lỗi Cloud'}`, 'error');
         }
     };
 
@@ -632,6 +703,7 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
                         date: rDate,
                         shiftId: rShift,
                         quotaSnapshot: snapshot,
+                        scheduleSnapshot: instanceData.scheduleSnapshot || resolveScheduleSnapshot(shiftTypes.value, rDate, rShift, shiftSettings.value.checkInWindow),
                         counters: nextCounters,
                         updatedAt: serverTimestamp ? serverTimestamp() : baseRegData.createdAt
                     }, { merge: true });

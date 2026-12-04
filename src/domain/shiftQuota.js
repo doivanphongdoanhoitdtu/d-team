@@ -1,11 +1,12 @@
 export const QUOTA_GROUPS = Object.freeze(['official', 'collaborator']);
-export const CAPACITY_STATUSES = Object.freeze(['registered', 'leave_pending', 'Đã đăng ký', 'Chờ duyệt']);
+export const CAPACITY_STATUSES = Object.freeze(['registered', 'leave_pending', 'completed', 'Đã đăng ký', 'Chờ duyệt', 'Đã hoàn thành']);
 
 export const DEFAULT_QUOTA_SETTINGS = Object.freeze({
     capacityMode: 'limited',
     defaultCapacity: { official: 3, collaborator: 1 },
     maxPerDay: 2,
     borrowingPolicy: 'none',
+    checkInWindow: { opensBeforeMinutes: 15, lateAfterMinutes: 5, closesAfterMinutes: 30 },
     instanceOverrides: [],
     quotaSchemaVersion: 2
 });
@@ -59,6 +60,11 @@ export function normalizeShiftSettings(raw = {}, fallbackShiftTypes = []) {
         defaultCapacity,
         maxPerDay: nonNegativeInt(raw.maxPerDay, DEFAULT_QUOTA_SETTINGS.maxPerDay),
         borrowingPolicy: raw.borrowingPolicy === 'always' ? 'always' : 'none',
+        checkInWindow: {
+            opensBeforeMinutes: nonNegativeInt(raw.checkInWindow?.opensBeforeMinutes, 15),
+            lateAfterMinutes: nonNegativeInt(raw.checkInWindow?.lateAfterMinutes, 5),
+            closesAfterMinutes: nonNegativeInt(raw.checkInWindow?.closesAfterMinutes, 30)
+        },
         instanceOverrides: Array.isArray(raw.instanceOverrides) ? raw.instanceOverrides : [],
         shiftTypes,
         quotaSchemaVersion: 2

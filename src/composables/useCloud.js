@@ -2,6 +2,7 @@ import { ref, computed } from 'vue';
 import { useToast } from './useToast.js';
 import { normalizeMember } from '../domain/memberSchema.js';
 import { normalizeShiftSettings } from '../domain/shiftQuota.js';
+import { evaluateCheckInWindow, getPunctualityLabel } from '../domain/shiftAttendance.js';
 
 const isCloudConnected = ref(false);
 const hasFirebaseConfig = ref(true);
@@ -213,7 +214,23 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
             const shiftsQuery = (query && where) ? query(shiftsRefCol, where('date', '>=', minDate)) : shiftsRefCol;
             unsubShifts = onSnapshot(shiftsQuery, (snapshot) => {
                 const incoming = [];
-                snapshot.forEach((docSnap) => incoming.push(docSnap.data()));
+                snapshot.forEach((docSnap) => {
+                    const data = docSnap.data();
+                    if (data.checkedInAt?.toDate && data.scheduleSnapshot && data.method !== 'admin_manual') {
+                        const verified = evaluateCheckInWindow(data.scheduleSnapshot, data.checkedInAt.toDate());
+                        if (verified.allowed) {
+                            data.punctualityStatus = verified.punctualityStatus;
+                            data.status = getPunctualityLabel(verified.punctualityStatus);
+                            data.timeTrust = 'server_timestamp_verified';
+                        } else {
+                            data.presenceStatus = 'needs_review';
+                            data.punctualityStatus = 'not_applicable';
+                            data.status = 'Ngoài khung giờ';
+                            data.timeTrust = 'server_timestamp_outside_window';
+                        }
+                    }
+                    incoming.push(data);
+                });
 
                 // Merge ca trực từ server với các ca trực cũ hơn đã có trong bộ nhớ / localStorage
                 const existing = Array.isArray(shiftsRef.value) ? shiftsRef.value : [];

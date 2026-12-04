@@ -771,6 +771,11 @@ const exportToExcel = async ({ rows = [], dataSource = 'shifts' } = {}) => {
 
   if (!listToExport || listToExport.length === 0) return showToast('Không có dữ liệu ca trực để xuất!', 'error');
 
+  const formatCheckInTimestamp = value => {
+    if (!value) return '—';
+    const date = typeof value.toDate === 'function' ? value.toDate() : new Date(value);
+    return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('vi-VN');
+  };
   const dataToExport = sanitizeExcelRecords(listToExport.map((s, idx) => ({
     'STT Báo Cáo': idx + 1,
     'MSSV': s.memberId,
@@ -782,6 +787,9 @@ const exportToExcel = async ({ rows = [], dataSource = 'shifts' } = {}) => {
     'Trang Số Gốc': s.pageNo || '—',
     'STT Trang Sổ': s.sttNo || '—',
     'Trạng Thái': s.status || (dataSource === 'registrations' ? 'Đã đăng ký' : '—'),
+    'Thời Gian Điểm Danh': dataSource === 'shifts' ? formatCheckInTimestamp(s.checkedInAt || s.createdAt) : '—',
+    'Phương Thức': dataSource === 'shifts' ? (s.method || 'legacy_import') : '—',
+    'Người Xác Nhận': dataSource === 'shifts' ? (s.checkedBy || '—') : '—',
     'Ghi Chú': s.notes || ''
   })));
 
@@ -797,6 +805,9 @@ const exportToExcel = async ({ rows = [], dataSource = 'shifts' } = {}) => {
     { wch: 15 }, // Trang Số Gốc
     { wch: 15 }, // STT Trang Sổ
     { wch: 14 }, // Trạng Thái
+    { wch: 22 }, // Thời Gian Điểm Danh
+    { wch: 18 }, // Phương Thức
+    { wch: 18 }, // Người Xác Nhận
     { wch: 20 }  // Ghi Chú
   ];
   const workbook = sheetXLSX.utils.book_new();

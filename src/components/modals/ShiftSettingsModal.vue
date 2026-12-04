@@ -82,11 +82,20 @@
             </div>
           </div>
 
-          <!-- 3. Danh sách các Ca trực (Thêm / Sửa / Xóa không giới hạn) -->
+          <div class="p-3.5 bg-emerald-50/70 dark:bg-emerald-950/30 rounded-2xl border border-emerald-100 dark:border-emerald-900/60 space-y-2">
+            <label class="font-bold text-slate-800 dark:text-emerald-200">3. Cửa Sổ Điểm Danh</label>
+            <div class="grid grid-cols-3 gap-2">
+              <label class="text-[11px]">Mở trước (phút)<input type="number" min="0" v-model.number="localSettings.checkInWindow.opensBeforeMinutes" class="w-full border rounded-lg px-2 py-1.5 dark:bg-slate-900 dark:border-slate-700 dark:text-white"></label>
+              <label class="text-[11px]">Tính trễ sau (phút)<input type="number" min="0" v-model.number="localSettings.checkInWindow.lateAfterMinutes" class="w-full border rounded-lg px-2 py-1.5 dark:bg-slate-900 dark:border-slate-700 dark:text-white"></label>
+              <label class="text-[11px]">Đóng sau (phút)<input type="number" min="0" v-model.number="localSettings.checkInWindow.closesAfterMinutes" class="w-full border rounded-lg px-2 py-1.5 dark:bg-slate-900 dark:border-slate-700 dark:text-white"></label>
+            </div>
+          </div>
+
+          <!-- 4. Danh sách các Ca trực (Thêm / Sửa / Xóa không giới hạn) -->
           <div class="space-y-2">
             <div class="flex items-center justify-between">
               <label class="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                <i class="fa-solid fa-list-ol text-amber-500"></i> 3. Danh Sách Ca Trực (Không Giới Hạn Số Ca):
+                <i class="fa-solid fa-list-ol text-amber-500"></i> 4. Danh Sách Ca Trực (Không Giới Hạn Số Ca):
               </label>
               <button type="button" @click="addNewShiftRow" class="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 shadow-xs cursor-pointer">
                 <i class="fa-solid fa-plus"></i> Thêm Ca
@@ -122,7 +131,7 @@
 
           <div class="space-y-2">
             <div class="flex items-center justify-between">
-              <label class="font-bold text-slate-800 dark:text-slate-200">4. Ngoại Lệ Theo Ngày/Ca</label>
+              <label class="font-bold text-slate-800 dark:text-slate-200">5. Ngoại Lệ Theo Ngày/Ca</label>
               <button type="button" @click="addInstanceOverride" class="px-2.5 py-1 bg-amber-500 text-white rounded-lg font-bold text-[11px]">+ Thêm ngoại lệ</button>
             </div>
             <div v-for="(override, idx) in localSettings.instanceOverrides" :key="idx" class="grid grid-cols-2 gap-2 p-2.5 border rounded-xl dark:border-slate-700">
@@ -165,6 +174,7 @@ const localSettings = ref({
   defaultCapacity: { official: 3, collaborator: 1 },
   maxPerDay: 2,
   borrowingPolicy: 'none',
+  checkInWindow: { opensBeforeMinutes: 15, lateAfterMinutes: 5, closesAfterMinutes: 30 },
   instanceOverrides: [],
   shiftTypes: []
 });
@@ -178,6 +188,7 @@ const syncFromProps = () => {
     localSettings.value.defaultCapacity ||= { official: 3, collaborator: 1 };
     localSettings.value.instanceOverrides ||= [];
     localSettings.value.borrowingPolicy ||= 'none';
+    localSettings.value.checkInWindow ||= { opensBeforeMinutes: 15, lateAfterMinutes: 5, closesAfterMinutes: 30 };
     isUnlimitedPerShift.value = localSettings.value.capacityMode === 'unlimited';
     isUnlimitedPerDay.value = !localSettings.value.maxPerDay || localSettings.value.maxPerDay <= 0;
     if (!Array.isArray(localSettings.value.shiftTypes) || localSettings.value.shiftTypes.length === 0) {
@@ -253,6 +264,11 @@ const handleSave = () => {
     },
     maxPerDay: isUnlimitedPerDay.value ? 0 : Math.max(1, Number(localSettings.value.maxPerDay) || 3),
     borrowingPolicy: localSettings.value.borrowingPolicy === 'always' ? 'always' : 'none',
+    checkInWindow: {
+      opensBeforeMinutes: Math.max(0, Number(localSettings.value.checkInWindow.opensBeforeMinutes) || 0),
+      lateAfterMinutes: Math.max(0, Number(localSettings.value.checkInWindow.lateAfterMinutes) || 0),
+      closesAfterMinutes: Math.max(0, Number(localSettings.value.checkInWindow.closesAfterMinutes) || 0)
+    },
     instanceOverrides: localSettings.value.instanceOverrides.filter(item => item.date && item.shiftId && item.reason.trim()).map(item => ({
       date: item.date,
       shiftId: item.shiftId,

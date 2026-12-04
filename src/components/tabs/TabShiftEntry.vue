@@ -138,32 +138,32 @@
           <!-- Trang Số -->
           <div>
             <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase mb-1 flex items-center justify-between">
-              <span>Trang Số <span class="text-red-500">*</span></span>
-              <span class="text-[10px] text-indigo-600 dark:text-indigo-400 normal-case">(Trong sổ giấy)</span>
+              <span>Trang Số</span>
+              <span class="text-[10px] text-indigo-600 dark:text-indigo-400 normal-case">(Đối chiếu sau, không bắt buộc)</span>
             </label>
-            <input type="number" min="1" v-model="shiftForm.pageNo" required placeholder="VD: 12"
+            <input type="number" min="1" v-model="shiftForm.pageNo" placeholder="VD: 12"
                    class="w-full border border-slate-300 dark:border-slate-700 rounded-lg p-2.5 text-base sm:text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none min-h-[44px] bg-white dark:bg-slate-900 dark:text-white">
           </div>
 
           <!-- STT Trang -->
           <div>
             <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase mb-1 flex items-center justify-between">
-              <span>STT Trang <span class="text-red-500">*</span></span>
-              <span class="text-[10px] text-indigo-600 dark:text-indigo-400 normal-case">(Trong sổ giấy)</span>
+              <span>STT Trang</span>
+              <span class="text-[10px] text-indigo-600 dark:text-indigo-400 normal-case">(Đối chiếu sau, không bắt buộc)</span>
             </label>
-            <input type="number" min="1" v-model="shiftForm.sttNo" required placeholder="VD: 5"
+            <input type="number" min="1" v-model="shiftForm.sttNo" placeholder="VD: 5"
                    class="w-full border border-slate-300 dark:border-slate-700 rounded-lg p-2.5 text-base sm:text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none min-h-[44px] bg-white dark:bg-slate-900 dark:text-white">
           </div>
 
           <!-- Trạng Thái Ca Trực -->
           <div class="sm:col-span-2">
-            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase mb-1">Trạng Thái Ca Trực</label>
-            <select v-model="shiftForm.status" class="w-full border border-slate-300 dark:border-slate-700 rounded-lg p-2.5 text-base sm:text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white dark:bg-slate-900 dark:text-white min-h-[44px]">
-              <option value="Đúng giờ">Đúng giờ</option>
-              <option value="Đi trễ">Đi trễ</option>
-              <option value="Về sớm">Về sớm</option>
-              <option value="Trực thay">Trực thay</option>
-            </select>
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase mb-1">Trạng Thái Điểm Danh</label>
+            <div class="p-2.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-xs font-semibold text-emerald-800 dark:text-emerald-300">Hệ thống tự tính Đúng giờ/Đi trễ theo khung giờ ca và ghi thời gian máy chủ.</div>
+          </div>
+
+          <div v-if="currentUserRole === 'admin'" class="sm:col-span-2">
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase mb-1">Lý Do Điểm Danh Hộ/Bù <span class="text-red-500">*</span></label>
+            <textarea v-model="shiftForm.manualReason" required rows="2" placeholder="Bắt buộc ghi lý do để lưu audit log..." class="w-full border border-amber-300 dark:border-amber-800 rounded-lg p-2.5 text-sm bg-amber-50/40 dark:bg-amber-950/20 dark:text-white"></textarea>
           </div>
 
           <!-- Ghi Chú / Bàn Giao Ca -->
@@ -225,7 +225,7 @@
             🗓️ {{ formatDate(s.date) }} • {{ s.shiftType }}
           </div>
           <div class="text-[11px] text-indigo-600 dark:text-indigo-400 font-semibold">
-            Sổ gốc: Trang {{ s.pageNo }} - STT {{ s.sttNo }}
+            {{ s.pageNo && s.sttNo ? `Sổ gốc: Trang ${s.pageNo} - STT ${s.sttNo}` : 'Sổ gốc: Chưa đối chiếu' }}
           </div>
         </div>
       </div>
@@ -300,14 +300,20 @@ const todayMemberRegistrations = computed(() => {
   if (!mId) return [];
   return (props.registrations || []).filter(r =>
     String(r.memberId).trim().toLowerCase() === String(mId).trim().toLowerCase() &&
-    r.date === props.todayDate
+    r.date === props.todayDate &&
+    !['cancelled', 'leave_approved'].includes(r.status)
   );
 });
 
 // Danh sách ca để chọn: Admin thấy hết, Thành viên chỉ thấy ca đã đăng ký hôm nay
 const memberShiftOptions = computed(() => {
   if (props.currentUserRole === 'admin') {
-    return dynamicShiftTypes.value;
+    const memberId = String(props.shiftForm?.memberId || '').toLowerCase();
+    const date = props.shiftForm?.date;
+    const registeredTypes = (props.registrations || [])
+      .filter(r => String(r.memberId || '').toLowerCase() === memberId && r.date === date && !['cancelled', 'leave_approved'].includes(r.status))
+      .map(r => r.shiftType);
+    return dynamicShiftTypes.value.filter(st => registeredTypes.includes(st.name || st.id));
   }
   const registeredTypes = todayMemberRegistrations.value.map(r => r.shiftType);
   return dynamicShiftTypes.value.filter(st => registeredTypes.includes(st.name || st.id));
