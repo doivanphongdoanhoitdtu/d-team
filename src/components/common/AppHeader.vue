@@ -37,7 +37,7 @@
           </button>
 
           <!-- Cloud status -->
-          <button v-if="currentUserRole === 'admin'" @click="$emit('open-config')" class="flex items-center gap-1.5 bg-indigo-900/90 hover:bg-indigo-800 px-3 py-1.5 rounded-xl text-xs border border-indigo-700/60 transition cursor-pointer shadow-sm">
+          <button v-if="canConfigureSystem" @click="$emit('open-config')" class="flex items-center gap-1.5 bg-indigo-900/90 hover:bg-indigo-800 px-3 py-1.5 rounded-xl text-xs border border-indigo-700/60 transition cursor-pointer shadow-sm">
             <span class="w-2.5 h-2.5 rounded-full" :class="isCloudConnected ? 'bg-emerald-400 animate-pulse' : (hasFirebaseConfig ? 'bg-amber-400 animate-ping' : 'bg-rose-500')"></span>
             <span class="text-indigo-100 font-semibold text-xs whitespace-nowrap">{{ cloudStatusText }}</span>
           </button>
@@ -52,6 +52,11 @@
             <i class="fa-solid" :class="currentUserRole === 'admin' ? 'fa-crown text-amber-400' : 'fa-user text-sky-400'"></i>
             <span>{{ userRoleBadgeText }}</span>
           </div>
+
+          <button @click="$emit('open-change-password')" class="px-3 py-1.5 bg-indigo-900/80 hover:bg-indigo-800 text-indigo-100 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer shrink-0" title="Đổi mật khẩu">
+            <i class="fa-solid fa-key text-amber-300"></i>
+            <span>Đổi MK</span>
+          </button>
 
           <!-- Logout -->
           <button @click="$emit('logout')" class="px-3 py-1.5 bg-rose-600/80 hover:bg-rose-600 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer shrink-0" title="Đăng Xuất">
@@ -98,6 +103,12 @@
             </button>
 
             <!-- Logout -->
+            <button @click="$emit('open-change-password')"
+                    class="w-8 h-8 flex items-center justify-center bg-indigo-900/80 active:bg-indigo-800 text-amber-300 rounded-lg text-xs font-bold border border-indigo-700/50"
+                    title="Đổi mật khẩu">
+              <i class="fa-solid fa-key"></i>
+            </button>
+
             <button @click="$emit('logout')" 
                     class="w-8 h-8 flex items-center justify-center bg-rose-600/80 active:bg-rose-600 text-white rounded-lg text-xs font-bold shadow-xs shrink-0" 
                     title="Đăng Xuất">
@@ -116,7 +127,7 @@
           </div>
 
           <!-- Cloud status button / badge -->
-          <button v-if="currentUserRole === 'admin'" @click="$emit('open-config')" 
+          <button v-if="canConfigureSystem" @click="$emit('open-config')"
                   class="flex items-center gap-1 bg-indigo-900/90 active:bg-indigo-800 px-2 py-0.5 rounded-lg border border-indigo-700/60 shrink-0 text-[10px] text-indigo-100 font-semibold shadow-xs">
             <span class="w-2 h-2 rounded-full shrink-0" :class="isCloudConnected ? 'bg-emerald-400 animate-pulse' : (hasFirebaseConfig ? 'bg-amber-400 animate-ping' : 'bg-rose-500')"></span>
             <span>{{ cloudStatusText }}</span>
@@ -135,6 +146,7 @@
 defineProps({
   isDarkMode: Boolean,
   currentUserRole: String,
+  canConfigureSystem: Boolean,
   loggedInMemberId: String,
   isCloudConnected: Boolean,
   hasFirebaseConfig: Boolean,
@@ -146,5 +158,5 @@ defineProps({
   }
 });
 
-defineEmits(['toggle-theme', 'open-config', 'open-notifications', 'logout']);
+defineEmits(['toggle-theme', 'open-config', 'open-notifications', 'open-change-password', 'logout']);
 </script>

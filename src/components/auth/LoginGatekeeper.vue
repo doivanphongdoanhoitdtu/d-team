@@ -22,7 +22,7 @@
         <div class="pt-0.5">
           <div class="inline-flex flex-wrap items-center justify-center gap-1.5 px-4 py-1.5 bg-amber-500/10 border border-amber-400/40 rounded-full text-xs font-semibold text-amber-300 shadow-sm">
             <i class="fa-solid fa-shield-halved text-amber-400"></i>
-            <span>Đăng nhập theo danh sách trên Cloud</span>
+            <span>Đăng nhập an toàn bằng Firebase Authentication</span>
           </div>
         </div>
 
@@ -38,40 +38,28 @@
         </div>
       </div>
 
-      <div class="grid grid-cols-2 p-1 bg-slate-950/70 rounded-2xl border border-indigo-500/30 text-xs font-bold">
-        <button @click="$emit('update:loginRole', 'member')" class="py-2.5 rounded-xl transition flex items-center justify-center gap-2 cursor-pointer"
-                :class="loginRole === 'member' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400 hover:text-white'">
-          <i class="fa-solid fa-user"></i> Thành Viên
-        </button>
-        <button @click="$emit('update:loginRole', 'admin')" class="py-2.5 rounded-xl transition flex items-center justify-center gap-2 cursor-pointer"
-                :class="loginRole === 'admin' ? 'bg-amber-500 text-slate-900 shadow-md' : 'text-slate-400 hover:text-white'">
-          <i class="fa-solid fa-crown"></i> Quản Trị Viên
-        </button>
-      </div>
-
       <form @submit.prevent="$emit('login')" class="space-y-4">
         <div>
-          <label class="block text-xs font-bold uppercase tracking-wider text-indigo-200 mb-1.5">Mã Số Sinh Viên (MSSV - Tối đa 8 ký tự) <span class="text-rose-400">*</span></label>
+          <label class="block text-xs font-bold uppercase tracking-wider text-indigo-200 mb-1.5">Mã số sinh viên <span class="text-rose-400">*</span></label>
           <div class="relative">
             <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center text-indigo-300"><i class="fa-solid fa-id-card"></i></span>
-            <input type="text" v-model="loginForm.memberId" required maxlength="8" placeholder="Nhập MSSV (Tối đa 8 ký tự, VD: C2300023)"
+            <input type="text" v-model.trim="loginForm.memberId" required autocomplete="username" maxlength="16" placeholder="Nhập MSSV, ví dụ 52200001"
                    class="w-full bg-slate-950/60 border border-indigo-500/40 rounded-xl py-3 pl-10 pr-4 text-sm font-bold uppercase tracking-wider text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-400">
           </div>
         </div>
 
-        <div v-if="loginRole === 'admin'">
-          <label class="block text-xs font-bold uppercase tracking-wider text-amber-200 mb-1.5">Mật Khẩu Quản Trị <span class="text-rose-400">*</span></label>
+        <div>
+          <label class="block text-xs font-bold uppercase tracking-wider text-indigo-200 mb-1.5">Mật khẩu <span class="text-rose-400">*</span></label>
           <div class="relative">
-            <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center text-amber-400"><i class="fa-solid fa-lock"></i></span>
-            <input type="password" v-model="loginForm.password" required placeholder="Nhập mật khẩu..."
-                   class="w-full bg-slate-950/60 border border-amber-500/40 rounded-xl py-3 pl-10 pr-4 text-sm font-semibold text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-400">
+            <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center text-indigo-300"><i class="fa-solid fa-lock"></i></span>
+            <input type="password" v-model="loginForm.password" required autocomplete="current-password" placeholder="Nhập mật khẩu..."
+                   class="w-full bg-slate-950/60 border border-indigo-500/40 rounded-xl py-3 pl-10 pr-4 text-sm font-semibold text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-400">
           </div>
         </div>
 
-        <button type="submit" class="w-full py-3.5 rounded-xl font-extrabold text-sm shadow-lg transition flex items-center justify-center gap-2 cursor-pointer active:scale-98"
-                :class="loginRole === 'admin' ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/30' : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/30'">
-          <i class="fa-solid" :class="loginRole === 'admin' ? 'fa-right-to-bracket' : 'fa-arrow-right-to-bracket'"></i>
-          <span>Xác Nhận Đăng Nhập {{ loginRole === 'admin' ? 'Quản Trị' : 'Thành Viên' }}</span>
+        <button type="submit" :disabled="isAuthenticating" class="w-full py-3.5 rounded-xl font-extrabold text-sm shadow-lg transition flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/30 disabled:opacity-60 disabled:cursor-wait cursor-pointer active:scale-98">
+          <i class="fa-solid" :class="isAuthenticating ? 'fa-spinner fa-spin' : 'fa-right-to-bracket'"></i>
+          <span>{{ isAuthenticating ? 'Đang xác minh...' : 'Đăng nhập' }}</span>
         </button>
       </form>
     </div>
@@ -79,6 +67,6 @@
 </template>
 
 <script setup>
-defineProps(['loginRole', 'loginForm', 'isCloudConnected', 'hasFirebaseConfig']);
-defineEmits(['update:loginRole', 'login', 'retry-cloud']);
+defineProps(['loginForm', 'isAuthenticating', 'isCloudConnected', 'hasFirebaseConfig']);
+defineEmits(['login', 'retry-cloud']);
 </script>

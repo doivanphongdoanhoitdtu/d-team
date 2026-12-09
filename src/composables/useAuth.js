@@ -1,164 +1,176 @@
 import { ref } from 'vue';
+import { doc, getDoc } from 'firebase/firestore';
+import {
+    EmailAuthProvider,
+    onAuthStateChanged,
+    reauthenticateWithCredential,
+    signInWithEmailAndPassword,
+    signOut,
+    updatePassword
+} from 'firebase/auth';
+import { auth, db } from '../firebase.js';
+import { normalizeAppRole } from '../domain/accessControl.js';
+import { memberIdToAuthEmail, normalizeMemberLoginId, validateMemberLoginId } from '../domain/authIdentity.js';
 import { useToast } from './useToast.js';
 
-const savedLoggedIn = localStorage.getItem('socatruc_is_logged_in') === 'true';
-const savedRole = localStorage.getItem('socatruc_user_role') || 'member';
-const savedMemberId = localStorage.getItem('socatruc_member_id') || '';
-
-const isLoggedIn = ref(savedLoggedIn);
-const loginRole = ref('member');
+const isLoggedIn = ref(false);
+const isAuthReady = ref(false);
+const isAuthenticating = ref(false);
 const loginForm = ref({ memberId: '', password: '' });
-const currentUserRole = ref(savedRole);
-const loggedInMemberId = ref(savedMemberId);
-const adminAccounts = ref([]);
+const currentUserRole = ref('member');
+const authenticatedRole = ref('member');
+const loggedInMemberId = ref('');
+const firebaseUid = ref('');
+const isChangingPassword = ref(false);
 
-export function useAuth(membersRef) {
-    const { showToast } = useToast();
+const SENSITIVE_CACHE_KEYS = [
+    'socatruc_is_logged_in',
+    'socatruc_user_role',
+    'socatruc_member_id',
+    'local_members',
+    'local_leave_requests',
+    'local_activity_checkins'
+];
 
-    const getMembersList = () => {
-        if (!membersRef) return [];
-        if (typeof membersRef === 'function') return membersRef() || [];
-        if (membersRef.value && Array.isArray(membersRef.value)) return membersRef.value;
-        if (Array.isArray(membersRef)) return membersRef;
-        return [];
-    };
+function clearLegacyAuthAndSensitiveCache() {
+    SENSITIVE_CACHE_KEYS.forEach((key) => localStorage.removeItem(key));
+}
 
-    const handleLogin = () => {
-        const rawId = loginForm.value.memberId.trim();
-        const pwd = loginForm.value.password.trim();
-
-        if (!rawId) {
-            return showToast('Vui lòng nhập MSSV!', 'error');
-        }
-
-        if (rawId.length > 8) {
-            return showToast('Mã số sinh viên chỉ được phép tối đa 8 ký tự!', 'error');
-        }
-
-        const upperId = rawId.toUpperCase();
-        const cleanId = rawId.toLowerCase();
-        const isSuperAdmin = cleanId === 'admin';
-
-        const currentMembers = getMembersList();
-
-        // 1. Check if members list is empty
-        if (!isSuperAdmin && currentMembers.length === 0) {
-            return showToast('Danh sách thành viên Cloud đang được nạp, vui lòng thử lại sau giây lát...', 'warning');
-        }
-
-        // Deep property scan to find member in Cloud members list
-        const cloudMember = currentMembers.find(m => {
-            if (!m || typeof m !== 'object') return false;
-            // 1. Direct key match
-            const keys = [m.id, m.mssv, m.maSV, m.studentId, m.code, m.memberId, m.docId];
-            if (keys.some(k => k && k.toString().trim().toUpperCase() === upperId)) return true;
-
-            // 2. Scan all primitive values in object
-            for (const key in m) {
-                if (m[key] && typeof m[key] !== 'object' && m[key].toString().trim().toUpperCase() === upperId) {
-                    return true;
-                }
-            }
-            return false;
-        });
-
-        // 2. Strict Cloud Member existence check: Only allow MSSV present in Cloud
-        if (!cloudMember && !isSuperAdmin) {
-            return showToast(`Mã số sinh viên ${upperId} không tồn tại trong danh sách thành viên Cloud!`, 'error');
-        }
-
-        if (cloudMember && cloudMember.status && cloudMember.status !== 'active') {
-            return showToast('Tài khoản này hiện không ở trạng thái hoạt động!', 'error');
-        }
-
-        // Canonical Member ID (e.g. 025H0180 / 42300016 / C2300023)
-        const canonicalId = cloudMember ? (cloudMember.id || cloudMember.mssv || upperId) : upperId;
-
-        if (loginRole.value === 'admin') {
-            if (!pwd) {
-                return showToast('Vui lòng nhập mật khẩu Admin!', 'error');
-            }
-
-            const last4 = upperId.length >= 4 ? upperId.slice(-4) : upperId.padStart(4, '0');
-            const formulaPassword = `DVP${last4}BDH`;
-            const cloudPassword = cloudMember?.password;
-
-            const isPasswordCorrect = (pwd === formulaPassword) || (cloudPassword && pwd === cloudPassword) || (isSuperAdmin && (pwd === 'DVPADMINBDH' || pwd === formulaPassword));
-
-            // Check if member has Admin role in Cloud members list OR is super admin
-            // Department and memberType are profile attributes, never sources of role.
-            const isCloudAdminRole = cloudMember?.role === 'admin';
-
-            const isAuthorizedAdmin = isSuperAdmin || Boolean(isCloudAdminRole);
-
-            if (!isAuthorizedAdmin) {
-                const memberName = cloudMember ? ` (${cloudMember.name})` : '';
-                return showToast(`Tài khoản MSSV ${canonicalId}${memberName} không có quyền Quản Trị Viên!`, 'error');
-            }
-
-            if (!isPasswordCorrect) {
-                return showToast(`Mật khẩu Admin không đúng!`, 'error');
-            }
-
-            // Successfully authenticated Admin!
-            isLoggedIn.value = true;
-            currentUserRole.value = 'admin';
-            loggedInMemberId.value = canonicalId;
-
-            localStorage.setItem('socatruc_is_logged_in', 'true');
-            localStorage.setItem('socatruc_user_role', 'admin');
-            localStorage.setItem('socatruc_member_id', canonicalId);
-
-            const getDisplayName = (m, id) => {
-                if (isSuperAdmin) return 'Super Admin';
-                const realName = m ? (m.name || m.fullName || m.hoTen || m.ho_ten || m.full_name || m.ten || m.Name || m.HoTen || m.FullName) : null;
-                return realName || id;
-            };
-
-            const displayName = getDisplayName(cloudMember, canonicalId);
-            showToast(`Đăng nhập Quản Trị Viên thành công! 👑 (${displayName})`);
-        } else {
-            // Member login:
-            isLoggedIn.value = true;
-            currentUserRole.value = 'member';
-            loggedInMemberId.value = canonicalId;
-
-            localStorage.setItem('socatruc_is_logged_in', 'true');
-            localStorage.setItem('socatruc_user_role', 'member');
-            localStorage.setItem('socatruc_member_id', canonicalId);
-
-            const getDisplayName = (m, id) => {
-                const realName = m ? (m.name || m.fullName || m.hoTen || m.ho_ten || m.full_name || m.ten || m.Name || m.HoTen || m.FullName) : null;
-                return realName || id;
-            };
-
-            const displayName = getDisplayName(cloudMember, canonicalId);
-            showToast(`Đăng nhập Thành Viên thành công! 🎉 (${displayName})`);
-        }
-    };
-
-    const logout = () => {
+async function resolveSession(user, forceRefresh = false) {
+    if (!user) {
         isLoggedIn.value = false;
         currentUserRole.value = 'member';
+        authenticatedRole.value = 'member';
         loggedInMemberId.value = '';
-        loginForm.value.memberId = '';
+        firebaseUid.value = '';
+        return;
+    }
+
+    const token = await user.getIdTokenResult(forceRefresh);
+    const role = normalizeAppRole(token.claims.role);
+    let memberId = String(token.claims.memberId || '').trim().toUpperCase();
+    let status = String(token.claims.status || 'active');
+
+    try {
+        const profileSnapshot = await getDoc(doc(db, 'members', user.uid));
+        if (profileSnapshot.exists()) {
+            const profile = profileSnapshot.data();
+            memberId = String(profile.id || profile.memberId || memberId).trim().toUpperCase();
+            status = String(profile.status || status);
+        }
+    } catch (error) {
+        console.warn('Không thể đọc hồ sơ đăng nhập:', error.code || error.message);
+    }
+
+    if (!memberId) throw new Error('Tài khoản Firebase chưa được liên kết với hồ sơ thành viên.');
+    if (status !== 'active') throw new Error('Tài khoản hiện không ở trạng thái hoạt động.');
+
+    firebaseUid.value = user.uid;
+    loggedInMemberId.value = memberId;
+    authenticatedRole.value = role;
+    currentUserRole.value = role === 'superadmin' ? 'admin' : role;
+    isLoggedIn.value = true;
+}
+
+let authObserverStarted = false;
+
+export function useAuth() {
+    const { showToast } = useToast();
+
+    if (!authObserverStarted) {
+        authObserverStarted = true;
+        clearLegacyAuthAndSensitiveCache();
+        onAuthStateChanged(auth, async (user) => {
+            try {
+                await resolveSession(user);
+            } catch (error) {
+                await signOut(auth).catch(() => {});
+                isLoggedIn.value = false;
+                showToast(error.message || 'Không thể xác minh tài khoản.', 'error');
+            } finally {
+                isAuthReady.value = true;
+            }
+        });
+    }
+
+    const handleLogin = async () => {
+        const memberId = normalizeMemberLoginId(loginForm.value.memberId);
+        const password = String(loginForm.value.password || '');
+        if (!validateMemberLoginId(memberId)) return showToast('MSSV phải gồm 4-16 chữ cái hoặc chữ số.', 'error');
+        if (!password) return showToast('Vui lòng nhập mật khẩu.', 'error');
+
+        isAuthenticating.value = true;
+        try {
+            const email = memberIdToAuthEmail(memberId);
+            const credential = await signInWithEmailAndPassword(auth, email, password);
+            await resolveSession(credential.user, true);
+            showToast('Đăng nhập thành công.');
+            return true;
+        } catch (error) {
+            const messages = {
+                'auth/invalid-credential': 'MSSV hoặc mật khẩu không đúng.',
+                'auth/invalid-email': 'MSSV không hợp lệ.',
+                'auth/too-many-requests': 'Tài khoản tạm bị giới hạn do đăng nhập sai nhiều lần.',
+                'auth/user-disabled': 'Tài khoản đã bị vô hiệu hóa.'
+            };
+            showToast(messages[error.code] || error.message || 'Đăng nhập thất bại.', 'error');
+            return false;
+        } finally {
+            isAuthenticating.value = false;
+        }
+    };
+
+    const logout = async () => {
+        await signOut(auth);
+        clearLegacyAuthAndSensitiveCache();
         loginForm.value.password = '';
+        showToast('Đã đăng xuất khỏi hệ thống.');
+    };
 
-        localStorage.removeItem('socatruc_is_logged_in');
-        localStorage.removeItem('socatruc_user_role');
-        localStorage.removeItem('socatruc_member_id');
-
-        showToast('Đã đăng xuất khỏi hệ thống!');
+    const changePassword = async ({ currentPassword, newPassword, confirmPassword }) => {
+        const current = String(currentPassword || '');
+        const password = String(newPassword || '');
+        if (!current) return showToast('Vui lòng nhập mật khẩu hiện tại.', 'error');
+        if (password.length < 6) return showToast('Mật khẩu mới phải có ít nhất 6 ký tự.', 'error');
+        if (password !== String(confirmPassword || '')) return showToast('Hai lần nhập mật khẩu không khớp.', 'error');
+        if (password === current) return showToast('Mật khẩu mới phải khác mật khẩu hiện tại.', 'error');
+        const user = auth.currentUser;
+        if (!user?.email) return showToast('Không tìm thấy phiên đăng nhập hợp lệ.', 'error');
+        isChangingPassword.value = true;
+        try {
+            const credential = EmailAuthProvider.credential(user.email, current);
+            await reauthenticateWithCredential(user, credential);
+            await updatePassword(user, password);
+            await signOut(auth);
+            loginForm.value.password = '';
+            showToast('Đổi mật khẩu thành công. Vui lòng đăng nhập lại bằng mật khẩu mới.');
+            return true;
+        } catch (error) {
+            const messages = {
+                'auth/invalid-credential': 'Mật khẩu hiện tại không đúng.',
+                'auth/wrong-password': 'Mật khẩu hiện tại không đúng.',
+                'auth/weak-password': 'Mật khẩu mới phải có ít nhất 6 ký tự.',
+                'auth/too-many-requests': 'Thao tác tạm bị giới hạn. Vui lòng thử lại sau.'
+            };
+            showToast(messages[error.code] || error.message || 'Không thể đổi mật khẩu.', 'error');
+            return false;
+        } finally {
+            isChangingPassword.value = false;
+        }
     };
 
     return {
         isLoggedIn,
-        loginRole,
+        isAuthReady,
+        isAuthenticating,
         loginForm,
         currentUserRole,
+        authenticatedRole,
         loggedInMemberId,
-        adminAccounts,
+        firebaseUid,
+        isChangingPassword,
         handleLogin,
+        changePassword,
         logout
     };
 }

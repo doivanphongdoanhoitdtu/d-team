@@ -1,6 +1,12 @@
 import { ref, computed } from 'vue';
 import * as XLSX from 'xlsx';
 import { useToast } from './useToast.js';
+import {
+    deleteActivityRegistrationSecurely,
+    recordActivityCheckInSecurely,
+    registerActivityShiftSecurely,
+    submitActivityLeaveSecurely
+} from '../services/secureOperations.js';
 import { useHaptics } from './useHaptics.js';
 import { useNotifications } from './useNotifications.js';
 import { exportExcelFile } from '../utils/fileExport.js';
@@ -674,35 +680,25 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
             return showToast('Bạn đã đăng ký ca này rồi!', 'warning');
         }
 
-        const newReg = {
-            id: 'actreg_' + Date.now(),
-            activityId,
-            memberId,
-            memberName,
-            memberSnapshot: buildMemberSnapshot(memberObj || { id: memberId, name: memberName }),
-            date,
-            shiftType,
-            notes: notes || '',
-            createdAt: new Date().toISOString()
-        };
-
-        activityRegistrations.value.push(newReg);
-        persistLocal();
-        await syncActivityRegToCloud(newReg);
-
-        showToast(`Đăng ký thành công ca ${shiftType} ngày ${formatDate(date)}! 🎉`);
+        try {
+            const result = await registerActivityShiftSecurely({ activityId, date, shiftType, notes });
+            activityRegistrations.value.push(result.registration);
+            persistLocal();
+            showToast(`Đăng ký thành công ca ${shiftType} ngày ${formatDate(date)}! 🎉`);
+        } catch (error) {
+            showToast(error.message || 'Không thể đăng ký ca hoạt động.', 'error');
+        }
     };
 
     const deleteActivityRegistration = async (regId) => {
-        activityRegistrations.value = activityRegistrations.value.filter(r => r.id !== regId);
-        persistLocal();
-        if (window.FirebaseSDK && window.firebaseDb) {
-            try {
-                const { doc, deleteDoc } = window.FirebaseSDK;
-                await deleteDoc(doc(window.firebaseDb, 'activity_registrations', regId));
-            } catch (err) { }
+        try {
+            await deleteActivityRegistrationSecurely(regId);
+            activityRegistrations.value = activityRegistrations.value.filter(r => r.id !== regId);
+            persistLocal();
+            showToast('Đã hủy lịch đăng ký ca hoạt động!');
+        } catch (error) {
+            showToast(error.message || 'Không thể hủy đăng ký hoạt động.', 'error');
         }
-        showToast('Đã hủy lịch đăng ký ca hoạt động!');
     };
 
     const getActivityDates = (act) => {
@@ -748,7 +744,7 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
     };
 
     // Check-in Activity with strict date permission, proof image, formatted timestamp & Admin check-in on behalf
-    const checkInActivity = async (activityId, targetMemberId = null, proofImage = null, proofFileName = null, proofFolderDate = null, shiftInfo = null) => {
+    const checkInActivityLegacy = async (activityId, targetMemberId = null, proofImage = null, proofFileName = null, proofFolderDate = null, shiftInfo = null) => {
         const memberId = targetMemberId || (loggedInMemberIdRef ? loggedInMemberIdRef.value : '');
         const isAdminOperation = Boolean(targetMemberId) || (currentUserRoleRef && (currentUserRoleRef.value === 'admin' || currentUserRoleRef === 'admin'));
 
@@ -844,7 +840,29 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
         );
     };
 
-    const requestLeaveActivity = async (activityId, leaveReason, leaveShifts = []) => {
+    const checkInActivity = async (activityId, targetMemberId = null, proofImage = null, proofFileName = null, proofFolderDate = null, shiftInfo = null) => {
+        try {
+            const result = await recordActivityCheckInSecurely({
+                activityId,
+                memberId: targetMemberId || undefined,
+                date: shiftInfo?.date || undefined,
+                shiftType: shiftInfo?.shiftType || undefined
+            });
+            const index = activityCheckIns.value.findIndex(item => item.id === result.checkIn.id);
+            if (index >= 0) activityCheckIns.value[index] = { ...activityCheckIns.value[index], ...result.checkIn };
+            else activityCheckIns.value.unshift(result.checkIn);
+            persistLocal();
+            if (proofImage) {
+                const act = activities.value.find(item => item.id === activityId);
+                uploadProofToGoogleDrive(proofImage, proofFileName, proofFolderDate, act?.name || 'Hoạt động');
+            }
+            showToast(targetMemberId ? 'Đã điểm danh hoạt động cho thành viên.' : 'Điểm danh hoạt động thành công! 🎉');
+        } catch (error) {
+            showToast(error.message || 'Không thể điểm danh hoạt động.', 'error');
+        }
+    };
+
+    const requestLeaveActivityLegacy = async (activityId, leaveReason, leaveShifts = []) => {
         const memberId = loggedInMemberIdRef ? loggedInMemberIdRef.value : '';
         if (!memberId) {
             return showToast('Bạn chưa đăng nhập MSSV!', 'error');
@@ -888,6 +906,26 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
         await syncCheckInToCloud(newChk);
 
         showToast('Đã gửi đơn xin nghỉ hoạt động thành công! 📝');
+    };
+
+    const requestLeaveActivity = async (activityId, leaveReason, leaveShifts = []) => {
+        const registrationIds = (leaveShifts || []).map(item => item.id).filter(Boolean);
+        try {
+            const result = await submitActivityLeaveSecurely({
+                activityId,
+                reason: String(leaveReason || '').trim(),
+                registrationIds
+            });
+            const checkInIndex = activityCheckIns.value.findIndex(item => item.id === result.checkIn.id);
+            if (checkInIndex >= 0) activityCheckIns.value[checkInIndex] = { ...activityCheckIns.value[checkInIndex], ...result.checkIn };
+            else activityCheckIns.value.unshift(result.checkIn);
+            persistLocal();
+            showToast('Đã gửi đơn xin nghỉ hoạt động thành công! 📝');
+            return result;
+        } catch (error) {
+            showToast(error.message || 'Không thể gửi đơn xin nghỉ hoạt động.', 'error');
+            return null;
+        }
     };
 
     const getUserCheckInRecord = (activityId) => {

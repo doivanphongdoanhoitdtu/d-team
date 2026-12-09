@@ -41,7 +41,10 @@ Hệ thống quản lý toàn diện dành cho **Đội Văn Phòng Đoàn - H�
 
 ### 4. 👥 Phân Quyền & Giao Diện Theo Vai Trò
 - **Thành viên (Member)**: Tập trung vào 5 phân hệ cá nhân (*Trang Hoạt Động*, *Điểm Danh Ca Trực*, *Đăng Ký Ca*, *Ca Đã Đăng Ký*, *Xin Nghỉ Phép*).
-- **Quản trị viên (Admin)**: Toàn quyền truy cập 8 phân hệ quản trị (bao gồm thêm *Thống Kê & Chỉ Tiêu*, *Nhật Ký & Tra Cứu*, *Danh Sách Thành Viên* với tính năng thêm/sửa và nhập danh sách hàng loạt `BatchImportModal`).
+- **Quản trị viên (Admin)**: Quản lý nghiệp vụ hằng ngày nhưng không thể cấp quyền quản trị.
+- **Superadmin trên Spark**: Cấp/thu hồi role bằng script quản trị hoặc Firebase Console; giao diện web không được phép sửa Firebase Auth/custom claims.
+- Role được lấy từ Firebase Auth/access record và được Firestore Rules kiểm tra; không lấy từ `localStorage`, ban hoặc loại nhân sự.
+- Người dùng đăng nhập bằng MSSV và mật khẩu; MSSV được ánh xạ nội bộ sang Firebase Auth identity, không yêu cầu nhập email.
 
 ### 5. 💻 Trải Nghiệm Người Dùng, Thông Báo & Xuất Dữ Liệu
 - **Responsive Layout & Animations**: Giao diện tối ưu cho desktop, tablet và mobile (bottom navigation), tích hợp hiệu ứng chuyển động Anime.js v4.
@@ -99,6 +102,8 @@ VUE/
 ---
 
 ## 🛠️ Hướng Dẫn Cài Đặt & Phát Triển
+
+Quy trình provision tài khoản, bootstrap Superadmin và thứ tự deploy an toàn nằm trong [SECURITY_MIGRATION.md](SECURITY_MIGRATION.md).
 
 ### 1. Cài đặt Dependencies
 

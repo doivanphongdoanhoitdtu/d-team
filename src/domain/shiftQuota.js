@@ -24,12 +24,12 @@ export function makeShiftInstanceId(date, shiftId) {
     return `${String(date || '').trim()}__${encodeURIComponent(String(shiftId || '').trim())}`;
 }
 
-export function makeRegistrationId(instanceId, memberId) {
-    return `${instanceId}__${encodeURIComponent(String(memberId || '').trim().toUpperCase())}`;
+export function makeRegistrationId(instanceId, ownerUid) {
+    return `${instanceId}__${String(ownerUid || '').trim()}`;
 }
 
-export function makeMemberDayCounterId(memberId, date) {
-    return `${encodeURIComponent(String(memberId || '').trim().toUpperCase())}__${String(date || '').trim()}`;
+export function makeMemberDayCounterId(ownerUid, date) {
+    return `${String(ownerUid || '').trim()}__${String(date || '').trim()}`;
 }
 
 export function normalizeShiftSettings(raw = {}, fallbackShiftTypes = []) {

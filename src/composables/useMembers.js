@@ -6,21 +6,13 @@ import {
     getMemberStatusLabel,
     getMemberTypeLabel,
     normalizeMember,
-    normalizeMemberStatus,
-    normalizeMemberType,
     validateMember
 } from '../domain/memberSchema.js';
+import { isAdminRole } from '../domain/accessControl.js';
+import { upsertMemberProfileSecurely } from '../services/secureOperations.js';
 
-let initMembers = [];
-try {
-    const saved = localStorage.getItem('local_members');
-    if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) initMembers = parsed.map(normalizeMember);
-    }
-} catch (e) {}
-
-const members = ref(initMembers);
+// Hồ sơ thành viên không được hydrate từ localStorage trước khi Firebase Auth xác minh người dùng.
+const members = ref([]);
 const departments = ref([]);
 
 const memberFilterSearch = ref('');
@@ -33,7 +25,7 @@ const showMemberModal = ref(false);
 const editingMember = ref(null);
 const memberForm = ref({
     id: '', name: '', department: '', departmentId: '', dob: '', role: 'member',
-    memberType: 'official', status: 'active', targetShifts: 10, schemaVersion: MEMBER_SCHEMA_VERSION
+    memberType: 'official', status: 'active', targetShifts: 10, roleChangeReason: '', schemaVersion: MEMBER_SCHEMA_VERSION
 });
 const showBatchModal = ref(false);
 const batchText = ref('');
@@ -63,18 +55,11 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         showToast(`Đã thêm Ban "${name}" lên Cloud thành công! 🎉`);
     };
 
-    const getAdminPassword = (mId) => {
-        if (!mId) return 'DVP1234BDH';
-        const cleanId = mId.toString().trim();
-        const last4 = cleanId.length >= 4 ? cleanId.slice(-4) : cleanId.padStart(4, '0');
-        return `DVP${last4}BDH`;
-    };
-
     const toPlainObject = (obj) => JSON.parse(JSON.stringify(obj));
 
     const getRole = () => {
-        if (!currentUserRoleRef) return 'admin';
-        return typeof currentUserRoleRef === 'string' ? currentUserRoleRef : (currentUserRoleRef.value || 'admin');
+        if (!currentUserRoleRef) return 'member';
+        return typeof currentUserRoleRef === 'string' ? currentUserRoleRef : (currentUserRoleRef.value || 'member');
     };
 
     const resetMemberFilters = () => {
@@ -99,7 +84,7 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         let list = members.value;
         const currentRole = getRole();
 
-        if (currentRole === 'member' && loggedInMemberIdRef && loggedInMemberIdRef.value) {
+        if (!isAdminRole(currentRole) && loggedInMemberIdRef && loggedInMemberIdRef.value) {
             list = list.filter(m => m.id === loggedInMemberIdRef.value);
         }
 
@@ -141,29 +126,28 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
 
     const openMemberModal = (m = null) => {
         const role = getRole();
-        if (role !== 'admin') return showToast('Chỉ Quản trị viên mới có quyền quản lý thành viên!', 'error');
+        if (!isAdminRole(role)) return showToast('Chỉ Quản trị viên mới có quyền quản lý thành viên!', 'error');
         if (m) {
             editingMember.value = m;
-            memberForm.value = { ...normalizeMember(m), targetShifts: m.targetShifts || 10 };
+            memberForm.value = { ...normalizeMember(m), targetShifts: m.targetShifts || 10, roleChangeReason: '' };
         } else {
-            editingMember.value = null;
-            memberForm.value = {
-                id: '', name: '', department: '', departmentId: '', dob: '', role: 'member',
-                memberType: 'official', status: 'active', targetShifts: 10,
-                schemaVersion: MEMBER_SCHEMA_VERSION
-            };
+            return showToast('Gói Spark không thể tạo Firebase Auth user từ web. Hãy dùng script provision-users trước.', 'warning');
         }
         showMemberModal.value = true;
     };
 
     const saveMember = async () => {
         const role = getRole();
-        if (role !== 'admin') return showToast('Chỉ Quản trị viên mới có quyền thực hiện!', 'error');
+        if (!isAdminRole(role)) return showToast('Chỉ Quản trị viên mới có quyền thực hiện!', 'error');
         if (!memberForm.value.id || !memberForm.value.id.trim()) return showToast('Vui lòng nhập MSSV (ID)!', 'error');
         if (!memberForm.value.name || !memberForm.value.name.trim()) return showToast('Vui lòng nhập Họ tên!', 'error');
 
         const mId = memberForm.value.id.trim().toUpperCase();
         const previousMember = members.value.find(m => m.id === mId);
+        const previousRole = previousMember?.role || 'member';
+        if (!previousMember?.uid && !previousMember?.docId) {
+            return showToast('Hồ sơ chưa liên kết Firebase UID. Hãy chạy provision-users trước.', 'error');
+        }
         const now = new Date().toISOString();
         const mData = toPlainObject(normalizeMember({
             ...memberForm.value,
@@ -172,7 +156,7 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
             department: memberForm.value.department.trim(),
             departmentId: createDepartmentId(memberForm.value.department),
             dob: memberForm.value.dob || '',
-            role: memberForm.value.role || 'member',
+            role: previousRole,
             memberType: memberForm.value.memberType,
             status: memberForm.value.status,
             targetShifts: Number(memberForm.value.targetShifts) || 10,
@@ -186,171 +170,47 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
             return showToast(`Không thể lưu thành viên: ${validationErrors.join('; ')}`, 'error');
         }
 
-        const idx = members.value.findIndex(m => m.id === mId);
-        if (idx !== -1) members.value[idx] = mData;
-        else members.value.push(mData);
-
-        localStorage.setItem('local_members', JSON.stringify(members.value));
-
-        if (window.firebaseDb && window.FirebaseSDK) {
-            try {
-                const { collection, doc, setDoc, deleteDoc } = window.FirebaseSDK;
-                const refDoc = doc(collection(window.firebaseDb, 'members'), mId);
-                await setDoc(refDoc, mData, { merge: true });
-
-                const adminRefDoc = doc(collection(window.firebaseDb, 'admin_accounts'), mId);
-                if (mData.role === 'admin') {
-                    const adminPwd = getAdminPassword(mId);
-                    await setDoc(adminRefDoc, {
-                        id: mId,
-                        name: mData.name,
-                        department: mData.department,
-                        departmentId: mData.departmentId,
-                        memberType: mData.memberType,
-                        status: mData.status,
-                        role: 'admin',
-                        targetShifts: 10,
-                        password: adminPwd
-                    }, { merge: true });
-                    showToast(`Đã cấp quyền Quản Trị Viên (Mật khẩu: ${adminPwd}) & Đồng bộ Cloud! 🎉`);
-                } else {
-                    try {
-                        await deleteDoc(adminRefDoc);
-                    } catch (e) { }
-                    showToast(`Đã chuyển thành User thường & Đồng bộ Cloud! 🎉`);
-                }
-            } catch (err) {
-                console.error("Lỗi đồng bộ Cloud:", err);
-                showToast(`Lỗi đồng bộ: ${err.message || 'Không xác định'}`, 'error');
-            }
-        } else {
-            showToast('Đã lưu thông tin thành viên!');
+        try {
+            const targetUid = previousMember?.uid || previousMember?.docId || '';
+            const result = await upsertMemberProfileSecurely(mData, targetUid);
+            const saved = { ...mData, ...result.profile };
+            const idx = members.value.findIndex(m => m.id === mId);
+            if (idx !== -1) members.value[idx] = saved;
+            else members.value.push(saved);
+            showToast('Đã cập nhật hồ sơ thành viên. Quyền tài khoản không thay đổi.');
+            showMemberModal.value = false;
+        } catch (err) {
+            console.error('Lỗi cập nhật hồ sơ:', err);
+            showToast(err.message || 'Không thể cập nhật hồ sơ thành viên.', 'error');
         }
-        showMemberModal.value = false;
     };
 
     const confirmDeleteMember = (m) => {
-        deleteModal.value = {
-            show: true,
-            title: 'Xóa Thành Viên?',
-            message: `Bạn có chắc muốn xóa thành viên ${m.name} [MSSV: ${m.id}]?`,
-            action: async () => {
-                members.value = members.value.filter(i => i.id !== m.id);
-                localStorage.setItem('local_members', JSON.stringify(members.value));
-                if (window.firebaseDb && window.FirebaseSDK) {
-                    try {
-                        const { collection, doc, deleteDoc: delDoc } = window.FirebaseSDK;
-                        await delDoc(doc(collection(window.firebaseDb, 'members'), m.id));
-                        try {
-                            await delDoc(doc(collection(window.firebaseDb, 'admin_accounts'), m.id));
-                        } catch (e) { }
-                    } catch (e) { console.error("Lỗi xóa Cloud:", e); }
-                }
-                showToast('Đã xóa thành viên!');
-            }
-        };
+        showToast(`Gói Spark không thể xóa Firebase Auth user ${m?.id || ''} từ web. Hãy dùng Firebase Console.`, 'warning');
+    };
+
+    const confirmResetMemberPassword = (m) => {
+        showToast(`Gói Spark không thể đặt lại mật khẩu ${m?.id || ''} từ web. Hãy dùng Firebase Console hoặc script reset-user-password.`, 'warning');
     };
 
     const openBatchModal = () => {
         const role = getRole();
-        if (role !== 'admin') return showToast('Chỉ Quản trị viên mới có quyền!', 'error');
-        batchText.value = '';
-        showBatchModal.value = true;
+        if (!isAdminRole(role)) return showToast('Chỉ Quản trị viên mới có quyền!', 'error');
+        showToast('Trên Spark, nhập thành viên phải dùng script provision-users để tạo Firebase Auth và hồ sơ đồng bộ.', 'warning');
     };
 
     const saveBatchMembers = async () => {
-        const role = getRole();
-        if (role !== 'admin') return showToast('Chỉ Quản trị viên mới có quyền!', 'error');
-        if (!batchText.value || !batchText.value.trim()) return showToast('Vui lòng dán danh sách!', 'error');
-        const lines = batchText.value.split('\n').map(l => l.trim()).filter(Boolean);
-        const parsedMembers = [];
-        const errors = [];
-        const seenIds = new Set();
-
-        lines.forEach((line, index) => {
-            const parts = (line.includes('\t') ? line.split('\t') : line.split(/[;,|]/)).map(p => p.trim());
-            if (index === 0 && /^(mssv|id)$/i.test(parts[0])) return;
-            if (parts.length < 5) {
-                errors.push(`Dòng ${index + 1}: cần đủ MSSV, họ tên, ban, loại nhân sự và trạng thái`);
-                return;
-            }
-
-            const member = normalizeMember({
-                id: parts[0].toUpperCase(),
-                name: parts[1],
-                department: parts[2],
-                departmentId: createDepartmentId(parts[2]),
-                memberType: normalizeMemberType(parts[3]),
-                status: normalizeMemberStatus(parts[4]),
-                role: 'member',
-                targetShifts: 10,
-                schemaVersion: MEMBER_SCHEMA_VERSION,
-                createdAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString()
-            });
-            const rowErrors = validateMember(member);
-            const rawStatus = String(parts[4] || '').trim().toLowerCase();
-            if (!['active', 'đang hoạt động', 'inactive', 'tạm ngưng', 'graduated', 'đã tốt nghiệp'].includes(rawStatus)) {
-                rowErrors.push('Trạng thái không hợp lệ');
-            }
-            if (seenIds.has(member.id)) rowErrors.push('MSSV bị lặp trong danh sách nhập');
-            seenIds.add(member.id);
-            if (rowErrors.length > 0) errors.push(`Dòng ${index + 1}: ${rowErrors.join('; ')}`);
-            else parsedMembers.push(member);
-        });
-
-        if (errors.length > 0) {
-            return showToast(`Không nhập dữ liệu. ${errors.slice(0, 3).join(' | ')}${errors.length > 3 ? ` | Và ${errors.length - 3} lỗi khác` : ''}`, 'error');
-        }
-
-        for (const mData of parsedMembers) {
-            const existing = members.value.find(m => m.id === mData.id);
-            if (existing?.createdAt) mData.createdAt = existing.createdAt;
-            const idx = members.value.findIndex(m => m.id === mData.id);
-            if (idx !== -1) members.value[idx] = mData;
-            else members.value.push(mData);
-
-            if (window.firebaseDb && window.FirebaseSDK) {
-                try {
-                    const { collection, doc, setDoc } = window.FirebaseSDK;
-                    await setDoc(doc(collection(window.firebaseDb, 'members'), mData.id), mData, { merge: true });
-                } catch (e) {
-                    console.warn(`Không thể đồng bộ thành viên ${mData.id}:`, e);
-                }
-            }
-        }
-
-        localStorage.setItem('local_members', JSON.stringify(members.value));
-        showToast(`Đã nhập thành công ${parsedMembers.length} thành viên!`);
-        showBatchModal.value = false;
+        showToast('Hãy dùng npm.cmd --prefix functions run provision-users -- <users.json>.', 'warning');
     };
 
     const pushAllMembersToCloud = async () => {
-        if (!window.firebaseDb || !window.FirebaseSDK) return showToast('Chưa kết nối Cloud Firestore!', 'error');
         try {
-            const { collection, doc, setDoc, deleteDoc } = window.FirebaseSDK;
             for (const rawMember of members.value) {
+                if (!rawMember.uid && !rawMember.docId) continue;
                 const m = normalizeMember(rawMember);
-                await setDoc(doc(collection(window.firebaseDb, 'members'), m.id), toPlainObject(m), { merge: true });
-                const adminRefDoc = doc(collection(window.firebaseDb, 'admin_accounts'), m.id);
-                if (m.role === 'admin') {
-                    const adminPwd = getAdminPassword(m.id);
-                    await setDoc(adminRefDoc, {
-                        id: m.id,
-                        name: m.name,
-                        department: m.department,
-                        departmentId: m.departmentId || createDepartmentId(m.department),
-                        memberType: m.memberType || 'legacy_unknown',
-                        status: m.status || 'active',
-                        role: 'admin',
-                        targetShifts: 10,
-                        password: adminPwd
-                    }, { merge: true });
-                } else {
-                    try { await deleteDoc(adminRefDoc); } catch (e) {}
-                }
+                await upsertMemberProfileSecurely(toPlainObject(m), rawMember.uid || rawMember.docId || '');
             }
-            showToast(`Đã đồng bộ toàn bộ ${members.value.length} thành viên (kèm mật khẩu DVP...BDH cho Admin) lên Cloud!`);
+            showToast(`Đã đồng bộ hồ sơ của ${members.value.length} thành viên lên Cloud.`);
         } catch (e) {
             showToast('Lỗi đồng bộ danh sách lên Cloud: ' + e.message, 'error');
         }
@@ -376,6 +236,7 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         openMemberModal,
         saveMember,
         confirmDeleteMember,
+        confirmResetMemberPassword,
         showBatchModal,
         batchText,
         openBatchModal,

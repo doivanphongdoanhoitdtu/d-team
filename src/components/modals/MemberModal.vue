@@ -59,11 +59,13 @@
 
           <div>
             <label class="block text-xs font-semibold text-slate-700 uppercase mb-1">Vai Trò Hệ Thống <span class="text-red-500">*</span></label>
-            <select v-model="memberForm.role" required class="w-full border border-slate-300 rounded-lg p-2.5 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none font-bold"
+            <select v-model="memberForm.role" required disabled class="w-full border border-slate-300 rounded-lg p-2.5 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none font-bold disabled:bg-slate-100 disabled:text-slate-500"
                     :class="memberForm.role === 'admin' ? 'bg-amber-50 text-amber-900 border-amber-400' : 'bg-indigo-50 text-indigo-900 border-indigo-300'">
               <option value="member">👤 Thành Viên</option>
               <option value="admin">👑 Quản Trị Viên</option>
+              <option value="superadmin">🛡️ Superadmin</option>
             </select>
+            <p class="text-[11px] text-slate-500 mt-1">Gói Spark: quyền chỉ được thay đổi bằng script quản trị, không thay đổi từ trình duyệt.</p>
           </div>
 
           <div>
@@ -93,7 +95,7 @@
 <script setup>
 import { ref } from 'vue';
 
-const props = defineProps(['show', 'editingMember', 'memberForm', 'departments']);
+const props = defineProps(['show', 'editingMember', 'memberForm', 'departments', 'currentUserRole']);
 const emit = defineEmits(['close', 'save', 'add-department']);
 
 const showAddDeptInput = ref(false);

@@ -1,6 +1,6 @@
 export const MEMBER_SCHEMA_VERSION = 2;
 
-export const MEMBER_ROLES = Object.freeze(['member', 'admin']);
+export const MEMBER_ROLES = Object.freeze(['member', 'admin', 'superadmin']);
 export const MEMBER_TYPES = Object.freeze(['official', 'collaborator', 'legacy_unknown']);
 export const MEMBER_STATUSES = Object.freeze(['active', 'inactive', 'graduated']);
 
@@ -35,10 +35,9 @@ export function createDepartmentId(name) {
         .replace(/^-+|-+$/g, '');
 }
 
-export function normalizeMemberType(value, department = '') {
+export function normalizeMemberType(value) {
     const normalized = MEMBER_TYPE_ALIASES[String(value || '').trim().toLowerCase()];
     if (normalized) return normalized;
-    if (String(department || '').trim().toLowerCase() === 'cộng tác viên') return 'collaborator';
     return 'legacy_unknown';
 }
 
@@ -48,7 +47,7 @@ export function normalizeMemberStatus(value) {
 
 export function normalizeMember(rawMember = {}) {
     const department = String(rawMember.department || rawMember.departmentName || '').trim();
-    const memberType = normalizeMemberType(rawMember.memberType, department);
+    const memberType = normalizeMemberType(rawMember.memberType);
     const needsDepartmentReview = department.toLowerCase() === 'cộng tác viên';
 
     return {

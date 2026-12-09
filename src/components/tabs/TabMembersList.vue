@@ -8,15 +8,9 @@
         <p class="text-xs text-slate-500 mt-0.5">Quản lý độc lập vai trò, loại nhân sự, ban và trạng thái tài khoản</p>
       </div>
       <div class="flex flex-wrap items-center gap-2" v-if="currentUserRole === 'admin'">
-        <button @click="$emit('push-cloud')" class="px-3.5 py-2 bg-sky-600 hover:bg-sky-700 active:scale-95 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1.5 cursor-pointer">
-          <i class="fa-solid fa-cloud-arrow-up"></i> Đẩy Lên Cloud
-        </button>
-        <button @click="$emit('open-batch')" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1.5 cursor-pointer">
-          <i class="fa-solid fa-file-import"></i> Dán Hàng Loạt
-        </button>
-        <button @click="$emit('open-member-modal', null)" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1.5 cursor-pointer">
-          <i class="fa-solid fa-user-plus"></i> Thêm Thành Viên
-        </button>
+        <span class="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-xs font-semibold">
+          <i class="fa-solid fa-circle-info mr-1"></i> Tạo/xóa tài khoản và đổi quyền bằng script quản trị trên gói Spark
+        </span>
       </div>
     </div>
 
@@ -91,8 +85,8 @@
                 <div class="flex items-center gap-1.5 mt-1 flex-wrap">
                   <span class="text-xs font-bold text-indigo-600">MSSV: {{ m.id }}</span>
                   <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold border"
-                        :class="m.role === 'admin' ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-600 border-slate-200'">
-                    {{ m.role === 'admin' ? '👑 Admin' : '👤 User' }}
+                        :class="m.role === 'superadmin' ? 'bg-rose-100 text-rose-900 border-rose-300' : (m.role === 'admin' ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-600 border-slate-200')">
+                    {{ m.role === 'superadmin' ? '🛡️ Superadmin' : (m.role === 'admin' ? '👑 Admin' : '👤 User') }}
                   </span>
                   <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold border"
                         :class="m.memberType === 'collaborator' ? 'bg-cyan-50 text-cyan-700 border-cyan-200' : (m.memberType === 'official' ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-rose-50 text-rose-700 border-rose-200')">
@@ -140,11 +134,11 @@
           </span>
 
           <div class="flex items-center gap-1.5" v-if="currentUserRole === 'admin'">
+            <button v-if="canResetPasswords && m.role !== 'superadmin'" @click="$emit('confirm-reset-password', m)" class="px-2.5 py-1 bg-slate-100 hover:bg-amber-50 text-slate-600 hover:text-amber-700 rounded-lg text-xs font-bold border border-slate-200 transition cursor-pointer flex items-center gap-1" title="Cấp lại mật khẩu tạm">
+              <i class="fa-solid fa-key"></i> Cấp MK
+            </button>
             <button @click="$emit('open-member-modal', m)" class="px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-600 rounded-lg text-xs font-bold border border-slate-200 transition cursor-pointer flex items-center gap-1" title="Chỉnh sửa thành viên">
               <i class="fa-solid fa-pen"></i> Sửa
-            </button>
-            <button @click="$emit('confirm-delete-member', m)" class="px-2.5 py-1 bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 rounded-lg text-xs font-bold border border-slate-200 transition cursor-pointer flex items-center gap-1" title="Xóa thành viên">
-              <i class="fa-solid fa-trash-can"></i> Xóa
             </button>
           </div>
         </div>
@@ -162,6 +156,7 @@
 <script setup>
 defineProps([
   'currentUserRole',
+  'canResetPasswords',
   'members',
   'departments',
   'memberFilterSearch',
@@ -182,6 +177,7 @@ defineEmits([
   'open-batch',
   'open-member-modal',
   'confirm-delete-member',
+  'confirm-reset-password',
   'reset-filters',
   'update:memberFilterSearch',
   'update:memberFilterDept',

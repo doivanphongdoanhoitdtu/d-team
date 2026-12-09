@@ -1,0 +1,21 @@
+{
+  "name": "d-team-functions",
+  "private": true,
+  "main": "index.js",
+  "engines": { "node": "22" },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "bootstrap": "node scripts/bootstrap-superadmin.cjs",
+    "cleanup-legacy-accounts": "node scripts/cleanup-legacy-accounts.cjs",
+    "export-users-template": "node scripts/export-users-template.cjs",
+    "finalize-security-migration": "node scripts/finalize-security-migration.cjs",
+    "provision-users": "node scripts/provision-users.cjs",
+    "reset-user-password": "node scripts/reset-user-password.cjs",
+    "set-initial-passwords": "node scripts/set-initial-passwords.cjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.5.1",
+    "firebase-functions": "^7.4.0"
+  }
+}
+
