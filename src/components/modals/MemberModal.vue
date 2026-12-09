@@ -41,7 +41,7 @@
 
             <select v-model="memberForm.department" required class="w-full border border-slate-300 rounded-lg p-2.5 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white font-medium">
               <option value="" disabled>-- Chọn Ban --</option>
-              <option v-for="d in departments" :key="d" :value="d">
+              <option v-for="d in departmentOptions" :key="d" :value="d">
                 {{ d }}
               </option>
             </select>
@@ -59,13 +59,16 @@
 
           <div>
             <label class="block text-xs font-semibold text-slate-700 uppercase mb-1">Vai Trò Hệ Thống <span class="text-red-500">*</span></label>
-            <select v-model="memberForm.role" required disabled class="w-full border border-slate-300 rounded-lg p-2.5 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none font-bold disabled:bg-slate-100 disabled:text-slate-500"
-                    :class="memberForm.role === 'admin' ? 'bg-amber-50 text-amber-900 border-amber-400' : 'bg-indigo-50 text-indigo-900 border-indigo-300'">
-              <option value="member">👤 Thành Viên</option>
-              <option value="admin">👑 Quản Trị Viên</option>
-              <option value="superadmin">🛡️ Superadmin</option>
+            <select v-if="canEditRole" v-model="memberForm.role" required aria-label="Vai trò hệ thống" class="w-full border border-slate-300 rounded-lg p-2.5 text-xs bg-white font-semibold">
+              <option value="member">Thành viên</option>
+              <option value="admin">Quản trị viên</option>
             </select>
-            <p class="text-[11px] text-slate-500 mt-1">Gói Spark: quyền chỉ được thay đổi bằng script quản trị, không thay đổi từ trình duyệt.</p>
+            <input v-else type="text" :value="roleLabels[editingMember?.role || memberForm.role]" disabled aria-label="Vai trò hệ thống"
+                   class="w-full border border-slate-300 rounded-lg p-2.5 text-xs font-bold bg-slate-100 text-slate-500 cursor-not-allowed">
+            <label v-if="canEditRole && memberForm.role !== editingMember.role" class="block text-xs font-semibold text-slate-700 mt-2">
+              Lý do đổi vai trò
+              <input v-model="memberForm.roleChangeReason" required maxlength="300" class="block w-full border border-slate-300 rounded-lg p-2.5 mt-1">
+            </label>
           </div>
 
           <div>
@@ -93,20 +96,26 @@
 </template>
 
 <script setup>
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import { isCollaboratorDepartment } from '../../domain/memberSchema.js';
 
-const props = defineProps(['show', 'editingMember', 'memberForm', 'departments', 'currentUserRole']);
+const props = defineProps(['show', 'editingMember', 'memberForm', 'departments', 'currentUserRole', 'loggedInMemberId']);
 const emit = defineEmits(['close', 'save', 'add-department']);
+const departmentOptions = computed(() => (props.departments ?? []).filter(name => !isCollaboratorDepartment(name)));
+const roleLabels = { member: 'Thành viên', admin: 'Quản trị viên', superadmin: 'Superadmin' };
+const canEditRole = computed(() => props.currentUserRole === 'superadmin'
+  && ['member', 'admin'].includes(props.editingMember?.role)
+  && props.editingMember.id !== props.loggedInMemberId);
 
 const showAddDeptInput = ref(false);
 const newDeptName = ref('');
 
 const handleAddNewDept = () => {
-  if (newDeptName.value.trim()) {
-    emit('add-department', newDeptName.value.trim());
-    props.memberForm.department = newDeptName.value.trim();
-    newDeptName.value = '';
-    showAddDeptInput.value = false;
-  }
+  const name = newDeptName.value.trim();
+  if (!name) return;
+  emit('add-department', name);
+  if (!isCollaboratorDepartment(name)) props.memberForm.department = name;
+  newDeptName.value = '';
+  showAddDeptInput.value = false;
 };
 </script>

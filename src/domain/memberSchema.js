@@ -45,10 +45,14 @@ export function normalizeMemberStatus(value) {
     return MEMBER_STATUS_ALIASES[String(value || '').trim().toLowerCase()] || 'active';
 }
 
+export function isCollaboratorDepartment(name) {
+    return createDepartmentId(name) === 'cong-tac-vien';
+}
+
 export function normalizeMember(rawMember = {}) {
     const department = String(rawMember.department || rawMember.departmentName || '').trim();
     const memberType = normalizeMemberType(rawMember.memberType);
-    const needsDepartmentReview = department.toLowerCase() === 'cộng tác viên';
+    const needsDepartmentReview = isCollaboratorDepartment(department);
 
     return {
         ...rawMember,

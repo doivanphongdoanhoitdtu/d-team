@@ -267,6 +267,7 @@
                  :memberForm="memberForm"
                  :departments="departments"
                  :currentUserRole="authenticatedRole"
+                 :loggedInMemberId="loggedInMemberId"
                  @close="showMemberModal = false"
                  @save="saveMember"
                  @add-department="addDepartment" />
@@ -425,7 +426,7 @@ const {
   exportShiftScheduleMatrixExcel
 } = shiftsModule;
 
-const cloudModule = useCloud(members, shifts, registrations, leaveRequests, activities, activityCheckIns, semesters, departments, shiftSettings, activityRegistrations);
+const cloudModule = useCloud(members, shifts, registrations, leaveRequests, activities, activityCheckIns, semesters, departments, shiftSettings, activityRegistrations, currentUserRole, loggedInMemberId);
 const {
   isCloudConnected, hasFirebaseConfig, showConfigModal, configInput, cloudStatusText,
   openConfigModal, resetConfigToDefault, saveFirebaseConfig, initCloudRealtime, stopCloudRealtime, fetchArchiveMonthShifts
@@ -889,7 +890,14 @@ watch(selectedMonth, (newMonth) => {
   }
 });
 
-watch(isLoggedIn, (authenticated) => {
+watch([isLoggedIn, currentUserRole], ([authenticated, role], [wasAuthenticated, previousRole]) => {
+  if (wasAuthenticated && (!authenticated || (previousRole === 'admin' && role !== 'admin'))) {
+    stopCloudRealtime();
+    for (const list of [members, shifts, registrations, leaveRequests, activityCheckIns, activityRegistrations]) {
+      list.value = [];
+    }
+    showMemberModal.value = false;
+  }
   if (authenticated) initCloudRealtime(true);
   else stopCloudRealtime();
 });

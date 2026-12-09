@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
 import {
     EmailAuthProvider,
     onAuthStateChanged,
@@ -11,6 +11,7 @@ import {
 import { auth, db } from '../firebase.js';
 import { normalizeAppRole } from '../domain/accessControl.js';
 import { memberIdToAuthEmail, normalizeMemberLoginId, validateMemberLoginId } from '../domain/authIdentity.js';
+import { loadActiveSessionProfile } from '../services/sessionProfile.js';
 import { useToast } from './useToast.js';
 
 const isLoggedIn = ref(false);
@@ -22,6 +23,12 @@ const authenticatedRole = ref('member');
 const loggedInMemberId = ref('');
 const firebaseUid = ref('');
 const isChangingPassword = ref(false);
+let stopAccessListener;
+
+function applyRole(role) {
+    authenticatedRole.value = role;
+    currentUserRole.value = role === 'superadmin' ? 'admin' : role;
+}
 
 const SENSITIVE_CACHE_KEYS = [
     'socatruc_is_logged_in',
@@ -38,38 +45,42 @@ function clearLegacyAuthAndSensitiveCache() {
 
 async function resolveSession(user, forceRefresh = false) {
     if (!user) {
+        stopAccessListener?.();
+        stopAccessListener = undefined;
         isLoggedIn.value = false;
-        currentUserRole.value = 'member';
-        authenticatedRole.value = 'member';
+        applyRole('member');
         loggedInMemberId.value = '';
         firebaseUid.value = '';
         return;
     }
 
     const token = await user.getIdTokenResult(forceRefresh);
-    const role = normalizeAppRole(token.claims.role);
-    let memberId = String(token.claims.memberId || '').trim().toUpperCase();
-    let status = String(token.claims.status || 'active');
-
-    try {
-        const profileSnapshot = await getDoc(doc(db, 'members', user.uid));
-        if (profileSnapshot.exists()) {
-            const profile = profileSnapshot.data();
-            memberId = String(profile.id || profile.memberId || memberId).trim().toUpperCase();
-            status = String(profile.status || status);
-        }
-    } catch (error) {
-        console.warn('Không thể đọc hồ sơ đăng nhập:', error.code || error.message);
-    }
-
+    const profile = await loadActiveSessionProfile(db, user.uid);
+    const memberId = String(profile.id || profile.memberId || token.claims.memberId || '').trim().toUpperCase();
     if (!memberId) throw new Error('Tài khoản Firebase chưa được liên kết với hồ sơ thành viên.');
-    if (status !== 'active') throw new Error('Tài khoản hiện không ở trạng thái hoạt động.');
+    if (auth.currentUser !== user) throw new Error('Phiên đăng nhập đã thay đổi. Vui lòng đăng nhập lại.');
 
     firebaseUid.value = user.uid;
     loggedInMemberId.value = memberId;
-    authenticatedRole.value = role;
-    currentUserRole.value = role === 'superadmin' ? 'admin' : role;
+    applyRole(profile.role);
     isLoggedIn.value = true;
+
+    const endSession = async () => {
+        if (auth.currentUser !== user) return;
+        await resolveSession(null);
+        await signOut(auth).catch(() => {});
+        useToast().showToast('Phiên đăng nhập đã kết thúc vì quyền truy cập đã thay đổi.', 'error');
+    };
+    stopAccessListener?.();
+    stopAccessListener = onSnapshot(doc(db, 'access_roles', user.uid), { includeMetadataChanges: true }, (snapshot) => {
+        if (auth.currentUser !== user || snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
+        const access = snapshot.data();
+        if (access?.status !== 'active') {
+            void endSession();
+            return;
+        }
+        applyRole(normalizeAppRole(access.role));
+    }, () => void endSession());
 }
 
 let authObserverStarted = false;
@@ -81,6 +92,7 @@ export function useAuth() {
         authObserverStarted = true;
         clearLegacyAuthAndSensitiveCache();
         onAuthStateChanged(auth, async (user) => {
+            if (user && isAuthenticating.value) return;
             try {
                 await resolveSession(user);
             } catch (error) {
@@ -100,13 +112,19 @@ export function useAuth() {
         if (!password) return showToast('Vui lòng nhập mật khẩu.', 'error');
 
         isAuthenticating.value = true;
+        let signedInUser;
         try {
             const email = memberIdToAuthEmail(memberId);
             const credential = await signInWithEmailAndPassword(auth, email, password);
-            await resolveSession(credential.user, true);
+            signedInUser = credential.user;
+            await resolveSession(signedInUser, true);
             showToast('Đăng nhập thành công.');
             return true;
         } catch (error) {
+            if (signedInUser && auth.currentUser === signedInUser) {
+                await signOut(auth).catch(() => {});
+                await resolveSession(null);
+            }
             const messages = {
                 'auth/invalid-credential': 'MSSV hoặc mật khẩu không đúng.',
                 'auth/invalid-email': 'MSSV không hợp lệ.',

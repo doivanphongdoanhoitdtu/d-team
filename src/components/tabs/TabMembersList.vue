@@ -7,11 +7,6 @@
         </h3>
         <p class="text-xs text-slate-500 mt-0.5">Quản lý độc lập vai trò, loại nhân sự, ban và trạng thái tài khoản</p>
       </div>
-      <div class="flex flex-wrap items-center gap-2" v-if="currentUserRole === 'admin'">
-        <span class="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-xs font-semibold">
-          <i class="fa-solid fa-circle-info mr-1"></i> Tạo/xóa tài khoản và đổi quyền bằng script quản trị trên gói Spark
-        </span>
-      </div>
     </div>
 
     <!-- Toolbar Filters -->

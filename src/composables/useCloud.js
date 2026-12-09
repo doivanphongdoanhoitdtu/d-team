@@ -31,7 +31,7 @@ let unsubActivityRegistrations = null;
 let isInitializingCloud = false;
 let hasInitializedListeners = false;
 
-export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsRef, activitiesRef, activityCheckInsRef, semestersRef, departmentsRef, shiftSettingsRef, activityRegistrationsRef) {
+export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsRef, activitiesRef, activityCheckInsRef, semestersRef, departmentsRef, shiftSettingsRef, activityRegistrationsRef, currentUserRole, loggedInMemberId) {
     const { showToast } = useToast();
 
     const cloudStatusText = computed(() => isCloudConnected.value ? '🟢 Cloud' : (hasFirebaseConfig.value ? '🟡 Đang kết nối...' : '🔴 Local Mode'));
@@ -60,7 +60,7 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
     };
 
     const initCloudRealtime = async (force = false) => {
-        if (isInitializingCloud) return;
+        if (isInitializingCloud && !force) return;
         // Nếu đã khởi tạo listener và không ép buộc (force), giữ nguyên kết nối để Firebase SDK tự duy trì token stream, tránh re-read toàn bộ CSDL
         if (hasInitializedListeners && !force) return;
 
@@ -103,10 +103,8 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
             isInitializingCloud = false;
             return;
         }
-        const tokenResult = await authUser.getIdTokenResult();
-        const authRole = tokenResult.claims.role || 'member';
-        const authMemberId = String(tokenResult.claims.memberId || '').trim().toUpperCase();
-        const canReadAllMembers = authRole === 'admin' || authRole === 'superadmin';
+        const authMemberId = loggedInMemberId.value;
+        const canReadAllMembers = currentUserRole.value === 'admin';
 
         const handleSnapshotError = (err) => {
             console.warn("Firestore listener state:", err.code || err.message);

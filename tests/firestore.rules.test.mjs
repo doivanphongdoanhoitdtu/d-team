@@ -1,9 +1,14 @@
 import { after, before, beforeEach, test } from 'node:test';
 import fs from 'node:fs';
+import assert from 'node:assert/strict';
+import { loadActiveSessionProfile } from '../src/services/sessionProfile.js';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import {
+  collection,
   doc,
   getDoc,
+  getDocs,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -167,6 +172,80 @@ test('admin edits member profile but cannot edit role', async () => {
     role: 'admin',
     updatedByUid: 'admin-uid',
     updatedAt: serverTimestamp()
+  }));
+});
+
+test('admin changes member status atomically in profile and access role', async () => {
+  const db = environment.authenticatedContext('admin-uid', { role: 'admin', memberId: 'A001' }).firestore();
+  const memberDb = environment.authenticatedContext('member-uid', { status: 'active' }).firestore();
+  const profileRef = doc(db, 'members', 'member-uid');
+  const accessRef = doc(db, 'access_roles', 'member-uid');
+
+  const changeStatus = (status) => runTransaction(db, async (transaction) => {
+    await transaction.get(doc(db, 'access_roles', 'admin-uid'));
+    await Promise.all([transaction.get(profileRef), transaction.get(accessRef)]);
+    const update = { status, updatedByUid: 'admin-uid', updatedAt: serverTimestamp() };
+    transaction.update(profileRef, update);
+    transaction.update(accessRef, update);
+  });
+
+  await loadActiveSessionProfile(memberDb, 'member-uid');
+  for (const status of ['inactive', 'graduated']) {
+    await assertSucceeds(changeStatus(status));
+    await assert.rejects(loadActiveSessionProfile(memberDb, 'member-uid'), /không có quyền truy cập/);
+  }
+  await assertSucceeds(changeStatus('active'));
+  await loadActiveSessionProfile(memberDb, 'member-uid');
+});
+
+test('members can get only their own active access role and role listing stays denied', async () => {
+  const memberDb = environment.authenticatedContext('member-uid').firestore();
+  const adminDb = environment.authenticatedContext('admin-uid').firestore();
+  await assertSucceeds(getDoc(doc(memberDb, 'access_roles', 'member-uid')));
+  await assertFails(getDoc(doc(memberDb, 'access_roles', 'other-uid')));
+  await assertFails(getDocs(collection(adminDb, 'access_roles')));
+});
+
+function roleChangeBatch(db, { actorUid = 'root-uid', targetUid = 'member-uid', oldRole = 'member',
+  newRole = 'admin', auditId = 'role-change', reason = 'Phân công quản trị', audit = true, profile = true } = {}) {
+  const batch = writeBatch(db);
+  const update = { role: newRole, updatedByUid: actorUid, updatedAt: serverTimestamp() };
+  if (profile) batch.update(doc(db, 'members', targetUid), update);
+  batch.update(doc(db, 'access_roles', targetUid), { ...update, roleChangeId: auditId });
+  if (audit) batch.set(doc(db, 'audit_logs', auditId), {
+    action: 'member_role_changed', actorUid, targetUid, oldRole, newRole, reason, createdAt: serverTimestamp()
+  });
+  return batch;
+}
+
+test('superadmin can promote and demote with an audit, and the session uses the new role despite stale claims', async () => {
+  const root = environment.authenticatedContext('root-uid').firestore();
+  const member = environment.authenticatedContext('member-uid', { role: 'member' }).firestore();
+  await assertSucceeds(roleChangeBatch(root).commit());
+  assert.equal((await loadActiveSessionProfile(member, 'member-uid')).role, 'admin');
+  await assertSucceeds(getDoc(doc(member, 'members', 'other-uid')));
+  const auditor = await getDoc(doc(root, 'audit_logs', 'role-change'));
+  assert.equal(auditor.data().newRole, 'admin');
+  const formerAdmin = environment.authenticatedContext('member-uid', { role: 'admin' }).firestore();
+  await assertSucceeds(roleChangeBatch(root, { oldRole: 'admin', newRole: 'member', auditId: 'demotion' }).commit());
+  assert.equal((await loadActiveSessionProfile(formerAdmin, 'member-uid')).role, 'member');
+  await assertFails(getDoc(doc(formerAdmin, 'members', 'other-uid')));
+});
+
+test('role changes reject regular admins, superadmin transitions, and incomplete or invalid audits', async () => {
+  const root = environment.authenticatedContext('root-uid').firestore();
+  const admin = environment.authenticatedContext('admin-uid', { role: 'superadmin' }).firestore();
+  const member = environment.authenticatedContext('member-uid').firestore();
+  await assertFails(roleChangeBatch(admin, { actorUid: 'admin-uid' }).commit());
+  await assertFails(roleChangeBatch(member, { actorUid: 'member-uid' }).commit());
+  await assertFails(roleChangeBatch(root, { newRole: 'superadmin' }).commit());
+  await assertFails(roleChangeBatch(root, { targetUid: 'root-uid', oldRole: 'superadmin' }).commit());
+  await assertFails(roleChangeBatch(root, { audit: false }).commit());
+  await assertFails(roleChangeBatch(root, { profile: false }).commit());
+  await assertFails(roleChangeBatch(root, { reason: '   ' }).commit());
+  await assertFails(setDoc(doc(root, 'audit_logs', 'standalone'), {
+    action: 'member_role_changed', actorUid: 'root-uid', targetUid: 'member-uid',
+    oldRole: 'member', newRole: 'admin', reason: 'Phân công quản trị', createdAt: serverTimestamp()
   }));
 });
 

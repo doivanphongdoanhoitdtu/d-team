@@ -197,6 +197,43 @@ service cloud.firestore {
         && instance.lastMutation.registrationId == id;
     }
 
+    function editableRole(value) {
+      return value in ['member', 'admin'];
+    }
+
+    function validRoleChange(uid) {
+      return isSuperadmin()
+        && uid != request.auth.uid
+        && editableRole(resource.data.role)
+        && editableRole(request.resource.data.role)
+        && request.resource.data.role != resource.data.role;
+    }
+
+    function roleAuditPath(id) {
+      return /databases/$(database)/documents/audit_logs/$(id);
+    }
+
+    function linkedRoleAudit(uid, id) {
+      let audit = getAfter(roleAuditPath(id)).data;
+      return !exists(roleAuditPath(id))
+        && audit.action == 'member_role_changed'
+        && audit.targetUid == uid
+        && audit.oldRole == resource.data.role
+        && audit.newRole == request.resource.data.role;
+    }
+
+    function validRoleAudit(id, data) {
+      let target = accessPath(data.targetUid);
+      return isSuperadmin()
+        && data.keys().hasOnly(['action', 'actorUid', 'targetUid', 'oldRole', 'newRole', 'reason', 'createdAt'])
+        && data.targetUid is string && data.targetUid != request.auth.uid
+        && editableRole(data.oldRole) && editableRole(data.newRole) && data.oldRole != data.newRole
+        && data.reason is string && data.reason.size() <= 300 && data.reason.matches('.*[^\\s].*')
+        && get(target).data.role == data.oldRole
+        && getAfter(target).data.role == data.newRole
+        && getAfter(target).data.roleChangeId == id;
+    }
+
     match /members/{uid} {
       allow read: if isAdmin() || (accountReady() && request.auth.uid == uid);
       allow create, delete: if false;
@@ -204,7 +241,10 @@ service cloud.firestore {
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.id == resource.data.id
         && request.resource.data.memberId == resource.data.memberId
-        && request.resource.data.role == resource.data.role
+        && (request.resource.data.role == resource.data.role
+          || (validRoleChange(uid)
+            && get(accessPath(uid)).data.role == resource.data.role
+            && getAfter(accessPath(uid)).data.role == request.resource.data.role))
         && request.resource.data.memberType in ['official', 'collaborator']
         && request.resource.data.status in ['active', 'inactive', 'graduated']
         && request.resource.data.updatedByUid == request.auth.uid
@@ -218,11 +258,19 @@ service cloud.firestore {
     }
 
     match /access_roles/{uid} {
-      allow read: if false;
+      allow get: if isAdmin() || (accountReady() && request.auth.uid == uid);
+      allow list: if false;
       allow create, delete: if false;
       allow update: if isAdmin()
-        && request.resource.data.diff(resource.data).affectedKeys()
+        && (request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['status', 'updatedByUid', 'updatedAt'])
+          || (validRoleChange(uid)
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'role', 'roleChangeId', 'updatedByUid', 'updatedAt'])
+            && get(memberPath(uid)).data.role == resource.data.role
+            && getAfter(memberPath(uid)).data.role == request.resource.data.role
+            && request.resource.data.roleChangeId is string
+            && linkedRoleAudit(uid, request.resource.data.roleChangeId)))
         && request.resource.data.status in ['active', 'inactive', 'graduated']
         && request.resource.data.updatedByUid == request.auth.uid
         && request.resource.data.updatedAt == request.time
@@ -389,7 +437,9 @@ service cloud.firestore {
       allow read: if isSuperadmin();
       allow create: if isAdmin()
         && request.resource.data.actorUid == request.auth.uid
-        && request.resource.data.createdAt == request.time;
+        && request.resource.data.createdAt == request.time
+        && (request.resource.data.get('action', '') != 'member_role_changed'
+          || validRoleAudit(id, request.resource.data));
       allow update, delete: if false;
     }
 

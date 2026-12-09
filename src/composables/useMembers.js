@@ -8,7 +8,7 @@ import {
     normalizeMember,
     validateMember
 } from '../domain/memberSchema.js';
-import { isAdminRole } from '../domain/accessControl.js';
+import { isAdminRole, isSuperadminRole } from '../domain/accessControl.js';
 import { upsertMemberProfileSecurely } from '../services/secureOperations.js';
 
 // Hồ sơ thành viên không được hydrate từ localStorage trước khi Firebase Auth xác minh người dùng.
@@ -144,13 +144,24 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
 
         const mId = memberForm.value.id.trim().toUpperCase();
         const previousMember = members.value.find(m => m.id === mId);
-        const previousRole = previousMember?.role || 'member';
+        const previousRole = editingMember.value?.role || previousMember?.role || 'member';
         if (!previousMember?.uid && !previousMember?.docId) {
             return showToast('Hồ sơ chưa liên kết Firebase UID. Hãy chạy provision-users trước.', 'error');
         }
+        const { role: selectedRole, roleChangeReason, ...profileFields } = memberForm.value;
+        const roleChange = selectedRole !== previousRole
+            ? { expectedRole: previousRole, newRole: selectedRole, reason: String(roleChangeReason || '').trim() }
+            : null;
+        if (roleChange && (!isSuperadminRole(role) || loggedInMemberIdRef.value === mId
+            || !['member', 'admin'].includes(previousRole) || !['member', 'admin'].includes(selectedRole))) {
+            return showToast('Bạn không có quyền thực hiện thay đổi vai trò này.', 'error');
+        }
+        if (roleChange && (!roleChange.reason || roleChange.reason.length > 300)) {
+            return showToast('Nhập lý do đổi vai trò từ 1 đến 300 ký tự.', 'error');
+        }
         const now = new Date().toISOString();
         const mData = toPlainObject(normalizeMember({
-            ...memberForm.value,
+            ...profileFields,
             id: mId,
             name: memberForm.value.name.trim(),
             department: memberForm.value.department.trim(),
@@ -169,15 +180,16 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         if (validationErrors.length > 0) {
             return showToast(`Không thể lưu thành viên: ${validationErrors.join('; ')}`, 'error');
         }
+        if (roleChange && !window.confirm(`Đổi vai trò của ${mId} từ ${previousRole === 'admin' ? 'Quản trị viên' : 'Thành viên'} sang ${selectedRole === 'admin' ? 'Quản trị viên' : 'Thành viên'}?\nLý do: ${roleChange.reason}`)) return;
 
         try {
             const targetUid = previousMember?.uid || previousMember?.docId || '';
-            const result = await upsertMemberProfileSecurely(mData, targetUid);
+            const result = await upsertMemberProfileSecurely(mData, targetUid, roleChange);
             const saved = { ...mData, ...result.profile };
             const idx = members.value.findIndex(m => m.id === mId);
             if (idx !== -1) members.value[idx] = saved;
             else members.value.push(saved);
-            showToast('Đã cập nhật hồ sơ thành viên. Quyền tài khoản không thay đổi.');
+            showToast(roleChange ? 'Đã cập nhật hồ sơ và vai trò thành viên.' : 'Đã cập nhật hồ sơ thành viên.');
             showMemberModal.value = false;
         } catch (err) {
             console.error('Lỗi cập nhật hồ sơ:', err);

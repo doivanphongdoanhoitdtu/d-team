@@ -173,12 +173,13 @@ export async function saveShiftSettingsSecurely(rawSettings) {
     return { ok: true, settings };
 }
 
-export async function upsertMemberProfileSecurely(rawProfile, targetUid = '') {
+export async function upsertMemberProfileSecurely(rawProfile, targetUid = '', roleChange = null) {
     const user = requireFirebaseUser();
     const uid = cleanText(targetUid, 128);
     if (!uid) throw new Error('Spark không thể tạo Firebase Auth user từ trình duyệt. Hãy provision tài khoản bằng script quản trị trước.');
     const profileRef = doc(db, 'members', uid);
     const accessRef = doc(db, 'access_roles', uid);
+    const auditRef = roleChange ? doc(collection(db, 'audit_logs')) : null;
     let savedProfile;
     await runTransaction(db, async (transaction) => {
         const actor = await getActorAccess(transaction, user);
@@ -189,19 +190,38 @@ export async function upsertMemberProfileSecurely(rawProfile, targetUid = '') {
         if (!profileSnapshot.exists() || !accessSnapshot.exists()) throw new Error('Tài khoản chưa được provision đầy đủ trên Firebase.');
         const current = profileSnapshot.data();
         const access = accessSnapshot.data();
+        let nextRole = access.role || current.role || 'member';
+        if (roleChange) {
+            const { expectedRole, newRole, reason } = roleChange;
+            if (actor.role !== 'superadmin' || user.uid === uid
+                || !['member', 'admin'].includes(nextRole) || !['member', 'admin'].includes(newRole)) {
+                throw new Error('Bạn không có quyền thực hiện thay đổi vai trò này.');
+            }
+            if (access.role !== expectedRole || current.role !== expectedRole || newRole === expectedRole) {
+                throw new Error('Vai trò đã thay đổi. Hãy mở lại hồ sơ và thử lại.');
+            }
+            const auditReason = String(reason || '').trim();
+            if (!auditReason || auditReason.length > 300) throw new Error('Nhập lý do đổi vai trò từ 1 đến 300 ký tự.');
+            nextRole = newRole;
+            transaction.set(auditRef, {
+                action: 'member_role_changed', actorUid: user.uid, targetUid: uid,
+                oldRole: expectedRole, newRole, reason: auditReason, createdAt: serverTimestamp()
+            });
+        }
         const memberId = cleanText(current.memberId || current.id, 16).toUpperCase();
         savedProfile = {
             ...rawProfile,
             uid,
             id: memberId,
             memberId,
-            role: access.role || current.role || 'member',
+            role: nextRole,
             status: rawProfile.status,
             updatedByUid: user.uid
         };
         transaction.set(profileRef, { ...savedProfile, updatedAt: serverTimestamp() }, { merge: true });
-        if (access.status !== rawProfile.status) {
+        if (roleChange || access.status !== rawProfile.status) {
             transaction.update(accessRef, {
+                ...(roleChange ? { role: nextRole, roleChangeId: auditRef.id } : {}),
                 status: rawProfile.status,
                 updatedByUid: user.uid,
                 updatedAt: serverTimestamp()
