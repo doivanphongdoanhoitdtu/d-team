@@ -45,10 +45,19 @@ export function resolveScheduleSnapshot(shiftTypes, date, shiftType, windowConfi
 
 export function evaluateCheckInWindow(scheduleSnapshot, now = new Date()) {
     if (!scheduleSnapshot) return { allowed: false, reason: 'SCHEDULE_NOT_CONFIGURED' };
-    const currentTime = now instanceof Date ? now.getTime() : new Date(now).getTime();
-    const opensAt = new Date(scheduleSnapshot.checkInOpensAt).getTime();
-    const closesAt = new Date(scheduleSnapshot.checkInClosesAt).getTime();
-    const lateAfter = new Date(scheduleSnapshot.lateAfter).getTime();
+    const toMillis = value => {
+        if (value?.toMillis) return value.toMillis();
+        if (value?.toDate) return value.toDate().getTime();
+        if (value && Number.isFinite(value.seconds)) return value.seconds * 1000 + Math.floor((value.nanoseconds || 0) / 1000000);
+        return value instanceof Date ? value.getTime() : new Date(value).getTime();
+    };
+    const currentTime = toMillis(now);
+    const opensAt = toMillis(scheduleSnapshot.checkInOpensAt);
+    const closesAt = toMillis(scheduleSnapshot.checkInClosesAt);
+    const lateAfter = toMillis(scheduleSnapshot.lateAfter);
+    if (![currentTime, opensAt, closesAt, lateAfter].every(Number.isFinite)) {
+        return { allowed: false, reason: 'SCHEDULE_NOT_CONFIGURED' };
+    }
     if (currentTime < opensAt) return { allowed: false, reason: 'CHECK_IN_NOT_OPEN' };
     if (currentTime > closesAt) return { allowed: false, reason: 'CHECK_IN_CLOSED' };
     return {

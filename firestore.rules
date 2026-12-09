@@ -1,0 +1,400 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function accessPath(uid) {
+      return /databases/$(database)/documents/access_roles/$(uid);
+    }
+
+    function memberPath(uid) {
+      return /databases/$(database)/documents/members/$(uid);
+    }
+
+    function access() {
+      return signedIn() && exists(accessPath(request.auth.uid))
+        ? get(accessPath(request.auth.uid)).data
+        : null;
+    }
+
+    function role() {
+      return access() == null ? 'member' : access().role;
+    }
+
+    function accountReady() {
+      return signedIn() && access() != null && access().status == 'active';
+    }
+
+    function isAdmin() {
+      return accountReady() && (role() == 'admin' || role() == 'superadmin');
+    }
+
+    function isSuperadmin() {
+      return accountReady() && role() == 'superadmin';
+    }
+
+    function owns(data) {
+      return accountReady()
+        && ((data.keys().hasAny(['ownerUid']) && data.ownerUid == request.auth.uid)
+          || (data.keys().hasAny(['memberId']) && data.memberId == access().memberId));
+    }
+
+    function targetMemberIsValid(data) {
+      return data.ownerUid is string
+        && exists(memberPath(data.ownerUid))
+        && exists(accessPath(data.ownerUid))
+        && get(memberPath(data.ownerUid)).data.memberId == data.memberId
+        && get(memberPath(data.ownerUid)).data.memberType == data.memberTypeSnapshot
+        && get(memberPath(data.ownerUid)).data.status == 'active'
+        && get(accessPath(data.ownerUid)).data.status == 'active';
+    }
+
+    function immutableRegistrationFields() {
+      return request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.memberId == resource.data.memberId
+        && request.resource.data.instanceId == resource.data.instanceId
+        && request.resource.data.date == resource.data.date
+        && request.resource.data.shiftType == resource.data.shiftType
+        && request.resource.data.memberTypeSnapshot == resource.data.memberTypeSnapshot
+        && request.resource.data.quotaGroup == resource.data.quotaGroup;
+    }
+
+    function activeRegistrationStatus(status) {
+      return status in ['registered', 'leave_pending', 'completed', 'Đã đăng ký', 'Chờ duyệt', 'Đã hoàn thành'];
+    }
+
+    function nonNegativeCounters(counters) {
+      return counters.official is int && counters.official >= 0
+        && counters.collaborator is int && counters.collaborator >= 0
+        && counters.unclassified is int && counters.unclassified >= 0;
+    }
+
+    function withinQuota(data) {
+      return data.quotaSnapshot.capacityMode == 'unlimited'
+        || (data.counters.official <= data.quotaSnapshot.capacity.official
+          && data.counters.collaborator <= data.quotaSnapshot.capacity.collaborator
+          && data.counters.official + data.counters.collaborator + data.counters.unclassified
+            <= data.quotaSnapshot.capacity.official + data.quotaSnapshot.capacity.collaborator);
+    }
+
+    function settingsData() {
+      return get(/databases/$(database)/documents/app_config/shift_settings).data;
+    }
+
+    function expectedCapacity(instanceId, shiftId) {
+      let settings = settingsData();
+      let instanceMap = settings.get('instanceCapacityById', {});
+      let shiftMap = settings.get('shiftCapacityById', {});
+      return instanceId in instanceMap
+        ? {
+            'official': instanceMap[instanceId].official,
+            'collaborator': instanceMap[instanceId].collaborator
+          }
+        : (shiftId in shiftMap ? shiftMap[shiftId] : settings.defaultCapacity);
+    }
+
+    function validQuotaSnapshot(data, instanceId) {
+      let settings = settingsData();
+      return data.quotaSnapshot.capacity == expectedCapacity(instanceId, data.shiftId)
+        && data.quotaSnapshot.capacityMode == settings.capacityMode
+        && data.quotaSnapshot.maxPerDay == settings.maxPerDay
+        && data.quotaSnapshot.borrowingPolicy == settings.borrowingPolicy;
+    }
+
+    function validScheduleSnapshot(data) {
+      let times = settingsData().get('shiftTimeById', {});
+      return data.shiftId in times
+        && data.scheduleSnapshot.sourceShiftTime == times[data.shiftId]
+        && data.scheduleSnapshot.checkInOpensAt <= data.scheduleSnapshot.startsAt
+        && data.scheduleSnapshot.startsAt <= data.scheduleSnapshot.lateAfter
+        && data.scheduleSnapshot.lateAfter <= data.scheduleSnapshot.checkInClosesAt
+        && data.scheduleSnapshot.checkInClosesAt <= data.scheduleSnapshot.endsAt;
+    }
+
+    function oneCounterIncreased(next, previous, group) {
+      return group == 'official'
+        ? next.official == previous.official + 1
+          && next.collaborator == previous.collaborator
+          && next.unclassified == previous.unclassified
+        : next.collaborator == previous.collaborator + 1
+          && next.official == previous.official
+          && next.unclassified == previous.unclassified;
+    }
+
+    function oneCounterDecreased(next, previous, group) {
+      return group == 'official'
+        ? next.official == previous.official - 1
+          && next.collaborator == previous.collaborator
+          && next.unclassified == previous.unclassified
+        : next.collaborator == previous.collaborator - 1
+          && next.official == previous.official
+          && next.unclassified == previous.unclassified;
+    }
+
+    function registrationAfter(registrationId) {
+      return getAfter(/databases/$(database)/documents/registrations/$(registrationId));
+    }
+
+    function registrationExistsAfter(registrationId) {
+      return existsAfter(/databases/$(database)/documents/registrations/$(registrationId));
+    }
+
+    function instanceAfter(instanceId) {
+      return getAfter(/databases/$(database)/documents/shift_instances/$(instanceId));
+    }
+
+    function dayCounterAfter(counterId) {
+      return getAfter(/databases/$(database)/documents/member_day_counters/$(counterId));
+    }
+
+    function validRegistrationCreate(id) {
+      let data = request.resource.data;
+      let counterId = data.ownerUid + '__' + data.date;
+      let instance = instanceAfter(data.instanceId).data;
+      let counter = dayCounterAfter(counterId).data;
+      return accountReady()
+        && (data.ownerUid == request.auth.uid || isAdmin())
+        && data.id == id
+        && id == data.instanceId + '__' + data.ownerUid
+        && !exists(/databases/$(database)/documents/registrations/$(data.instanceId + '__' + data.memberId))
+        && data.status == 'registered'
+        && data.quotaGroup in ['official', 'collaborator']
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && targetMemberIsValid(data)
+        && instance.lastMutation.type == 'register'
+        && instance.lastMutation.registrationId == id
+        && instance.lastMutation.ownerUid == data.ownerUid
+        && counter.lastRegistrationId == id
+        && counter.ownerUid == data.ownerUid
+        && (data.quotaSnapshot.maxPerDay == 0
+          || counter.activeShiftCount <= data.quotaSnapshot.maxPerDay);
+    }
+
+    function validRegistrationCheckIn(id) {
+      let checkIn = getAfter(/databases/$(database)/documents/shifts/$(id));
+      return activeRegistrationStatus(resource.data.status)
+        && immutableRegistrationFields()
+        && request.resource.data.status == 'completed'
+        && request.resource.data.checkInId == id
+        && request.resource.data.completedAt == request.time
+        && existsAfter(/databases/$(database)/documents/shifts/$(id))
+        && checkIn.data.registrationId == id;
+    }
+
+    function validRegistrationCancel(id) {
+      let instance = instanceAfter(resource.data.instanceId).data;
+      return isAdmin()
+        && activeRegistrationStatus(resource.data.status)
+        && immutableRegistrationFields()
+        && request.resource.data.status in ['cancelled', 'leave_approved']
+        && request.resource.data.cancelledAt == request.time
+        && request.resource.data.cancelledByUid == request.auth.uid
+        && instance.lastMutation.type == 'cancel'
+        && instance.lastMutation.registrationId == id;
+    }
+
+    match /members/{uid} {
+      allow read: if isAdmin() || (accountReady() && request.auth.uid == uid);
+      allow create, delete: if false;
+      allow update: if isAdmin()
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.memberId == resource.data.memberId
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.memberType in ['official', 'collaborator']
+        && request.resource.data.status in ['active', 'inactive', 'graduated']
+        && request.resource.data.updatedByUid == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (request.resource.data.status == resource.data.status
+          || getAfter(accessPath(uid)).data.status == request.resource.data.status);
+    }
+
+    match /admin_accounts/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /access_roles/{uid} {
+      allow read: if false;
+      allow create, delete: if false;
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'updatedByUid', 'updatedAt'])
+        && request.resource.data.status in ['active', 'inactive', 'graduated']
+        && request.resource.data.updatedByUid == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && getAfter(memberPath(uid)).data.status == request.resource.data.status;
+    }
+
+    match /registrations/{id} {
+      allow read: if isAdmin() || owns(resource.data);
+      allow create: if validRegistrationCreate(id);
+      allow update: if validRegistrationCheckIn(id) || validRegistrationCancel(id);
+      allow delete: if false;
+    }
+
+    match /shifts/{id} {
+      allow read: if isAdmin() || owns(resource.data);
+      allow create: if accountReady()
+        && request.resource.data.id == id
+        && request.resource.data.registrationId == id
+        && (request.resource.data.ownerUid == request.auth.uid || isAdmin())
+        && request.resource.data.checkedByUid == request.auth.uid
+        && request.resource.data.checkedInAt == request.time
+        && request.resource.data.recordedAt == request.time
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.method == (isAdmin() ? 'admin_manual' : 'self_web')
+        && (isAdmin()
+          ? request.resource.data.manualReason is string && request.resource.data.manualReason.size() > 0
+          : request.resource.data.manualReason == ''
+            && request.time >= request.resource.data.scheduleSnapshot.checkInOpensAt
+            && request.time <= request.resource.data.scheduleSnapshot.checkInClosesAt)
+        && exists(/databases/$(database)/documents/registrations/$(id))
+        && get(/databases/$(database)/documents/registrations/$(id)).data.ownerUid == request.resource.data.ownerUid
+        && get(/databases/$(database)/documents/registrations/$(id)).data.scheduleSnapshot == request.resource.data.scheduleSnapshot
+        && getAfter(/databases/$(database)/documents/registrations/$(id)).data.status == 'completed';
+      allow update, delete: if false;
+    }
+
+    match /shift_instances/{id} {
+      allow read: if accountReady();
+      allow create: if accountReady()
+        && request.resource.data.id == id
+        && request.resource.data.lastMutation.type == 'register'
+        && (request.resource.data.lastMutation.ownerUid == request.auth.uid || isAdmin())
+        && nonNegativeCounters(request.resource.data.counters)
+        && validQuotaSnapshot(request.resource.data, id)
+        && validScheduleSnapshot(request.resource.data)
+        && request.resource.data.counters.official
+          + request.resource.data.counters.collaborator
+          + request.resource.data.counters.unclassified == 1
+        && withinQuota(request.resource.data)
+        && registrationExistsAfter(request.resource.data.lastMutation.registrationId)
+        && registrationAfter(request.resource.data.lastMutation.registrationId).data.instanceId == id;
+      allow update: if accountReady()
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.date == resource.data.date
+        && request.resource.data.shiftId == resource.data.shiftId
+        && request.resource.data.scheduleSnapshot == resource.data.scheduleSnapshot
+        && nonNegativeCounters(request.resource.data.counters)
+        && withinQuota(request.resource.data)
+        && (
+          (request.resource.data.lastMutation.type == 'register'
+            && request.resource.data.quotaSnapshot == resource.data.quotaSnapshot
+            && (request.resource.data.lastMutation.ownerUid == request.auth.uid || isAdmin())
+            && registrationExistsAfter(request.resource.data.lastMutation.registrationId)
+            && registrationAfter(request.resource.data.lastMutation.registrationId).data.instanceId == id
+            && oneCounterIncreased(
+              request.resource.data.counters,
+              resource.data.counters,
+              registrationAfter(request.resource.data.lastMutation.registrationId).data.quotaGroup))
+          ||
+          (isAdmin()
+            && request.resource.data.lastMutation.type == 'cancel'
+            && request.resource.data.quotaSnapshot == resource.data.quotaSnapshot
+            && registrationAfter(request.resource.data.lastMutation.registrationId).data.status in ['cancelled', 'leave_approved']
+            && oneCounterDecreased(
+              request.resource.data.counters,
+              resource.data.counters,
+              registrationAfter(request.resource.data.lastMutation.registrationId).data.quotaGroup))
+          ||
+          (isAdmin()
+            && request.resource.data.counters == resource.data.counters
+            && request.resource.data.lastMutation == resource.data.lastMutation
+            && validQuotaSnapshot(request.resource.data, id)
+            && request.resource.data.quotaOverride.changedByUid == request.auth.uid
+            && request.resource.data.quotaOverride.changedAt == request.time
+            && request.resource.data.quotaOverride.reason is string
+            && request.resource.data.quotaOverride.reason.size() > 0)
+        );
+      allow delete: if false;
+    }
+
+    match /member_day_counters/{id} {
+      allow read: if isAdmin() || (accountReady() && resource.data.ownerUid == request.auth.uid);
+      allow create: if accountReady()
+        && id == request.resource.data.ownerUid + '__' + request.resource.data.date
+        && (request.resource.data.ownerUid == request.auth.uid || isAdmin())
+        && (request.resource.data.activeShiftCount == 1
+          || (exists(/databases/$(database)/documents/member_day_counters/$(request.resource.data.memberId + '__' + request.resource.data.date))
+            && request.resource.data.activeShiftCount
+              == get(/databases/$(database)/documents/member_day_counters/$(request.resource.data.memberId + '__' + request.resource.data.date)).data.activeShiftCount + 1))
+        && registrationExistsAfter(request.resource.data.lastRegistrationId)
+        && (registrationAfter(request.resource.data.lastRegistrationId).data.quotaSnapshot.maxPerDay == 0
+          || request.resource.data.activeShiftCount
+            <= registrationAfter(request.resource.data.lastRegistrationId).data.quotaSnapshot.maxPerDay);
+      allow update: if accountReady()
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.memberId == resource.data.memberId
+        && request.resource.data.date == resource.data.date
+        && request.resource.data.activeShiftCount >= 0
+        && registrationExistsAfter(request.resource.data.lastRegistrationId)
+        && (registrationAfter(request.resource.data.lastRegistrationId).data.quotaSnapshot.maxPerDay == 0
+          || request.resource.data.activeShiftCount
+            <= registrationAfter(request.resource.data.lastRegistrationId).data.quotaSnapshot.maxPerDay)
+        && (
+          ((request.resource.data.ownerUid == request.auth.uid || isAdmin())
+            && registrationAfter(request.resource.data.lastRegistrationId).data.status == 'registered'
+            && request.resource.data.activeShiftCount == resource.data.activeShiftCount + 1)
+          ||
+          (isAdmin()
+            && registrationAfter(request.resource.data.lastRegistrationId).data.status in ['cancelled', 'leave_approved']
+            && request.resource.data.activeShiftCount == resource.data.activeShiftCount - 1)
+        );
+      allow delete: if false;
+    }
+
+    match /leave_requests/{id} {
+      allow read: if isAdmin() || owns(resource.data);
+      allow write: if false;
+    }
+
+    match /activities/{id} {
+      allow read: if accountReady();
+      allow write: if isAdmin();
+    }
+
+    match /activity_registrations/{id} {
+      allow read: if accountReady();
+      allow write: if isAdmin();
+    }
+
+    match /activity_checkins/{id} {
+      allow read: if isAdmin() || owns(resource.data);
+      allow create: if isAdmin() || owns(request.resource.data);
+      allow update, delete: if isAdmin();
+    }
+
+    match /app_config/shift_settings {
+      allow read: if accountReady();
+      allow create, update: if isAdmin()
+        && request.resource.data.updatedByUid == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /app_config/{id} {
+      allow read: if accountReady();
+      allow write: if isAdmin();
+    }
+
+    match /system_settings/{id} {
+      allow read, write: if isSuperadmin();
+    }
+
+    match /audit_logs/{id} {
+      allow read: if isSuperadmin();
+      allow create: if isAdmin()
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

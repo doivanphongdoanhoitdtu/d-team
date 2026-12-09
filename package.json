@@ -6,17 +6,23 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test tests/authIdentity.test.mjs tests/sparkDomain.test.mjs",
+    "test:rules": "npx --yes firebase-tools@15.38.1 emulators:exec --only firestore \"node --test tests/firestore.rules.test.mjs\""
   },
   "dependencies": {
     "animejs": "^4.5.0",
     "chart.js": "^4.4.1",
-    "firebase": "^12.17.1",
-    "vue": "^3.4.0",
+    "firebase": "^13.0.0",
+    "vue": "^3.5.42",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@vitejs/plugin-vue": "^5.2.1",
     "vite": "^6.2.0"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "^1.14.7"
   }
 }

@@ -1,0 +1,13 @@
+[
+  {
+    "memberId": "C2300023",
+    "displayName": "Nguyễn Văn A",
+    "recoveryEmail": "member@example.edu.vn",
+    "department": "Ban Hành chính",
+    "departmentId": "ban-hanh-chinh",
+    "memberType": "official",
+    "role": "member",
+    "status": "active"
+  }
+]
+

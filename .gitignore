@@ -24,3 +24,13 @@ yarn-error.log*
 *.sw?
 kehoach.txt
 kehoach1.txt
+
+# Local account provisioning files (may contain personal data/reset links)
+/superadmin.json
+/users.json
+/*.users.json
+sctdt-service-account.json
+/functions/.env*
+!/functions/.env.example
+functions/.env*
+.env

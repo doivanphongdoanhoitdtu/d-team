@@ -22,7 +22,6 @@ let unsubMembers = null;
 let unsubShifts = null;
 let unsubRegistrations = null;
 let unsubLeaveRequests = null;
-let unsubAdmins = null;
 let unsubActivities = null;
 let unsubCheckIns = null;
 let unsubSemesters = null;
@@ -32,38 +31,21 @@ let unsubActivityRegistrations = null;
 let isInitializingCloud = false;
 let hasInitializedListeners = false;
 
-export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsRef, adminAccounts, activitiesRef, activityCheckInsRef, semestersRef, departmentsRef, shiftSettingsRef, activityRegistrationsRef) {
+export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsRef, activitiesRef, activityCheckInsRef, semestersRef, departmentsRef, shiftSettingsRef, activityRegistrationsRef) {
     const { showToast } = useToast();
 
     const cloudStatusText = computed(() => isCloudConnected.value ? '🟢 Cloud' : (hasFirebaseConfig.value ? '🟡 Đang kết nối...' : '🔴 Local Mode'));
 
     const openConfigModal = () => {
-        const saved = localStorage.getItem('firebase_config');
-        configInput.value = saved || JSON.stringify(DEFAULT_FIREBASE_CONFIG, null, 2);
-        showConfigModal.value = true;
+        showToast('Cấu hình Firebase được khóa bằng biến môi trường khi build.', 'warning');
     };
 
     const resetConfigToDefault = async () => {
-        configInput.value = JSON.stringify(DEFAULT_FIREBASE_CONFIG, null, 2);
-        localStorage.setItem('firebase_config', JSON.stringify(DEFAULT_FIREBASE_CONFIG));
-        showToast('⚡ Đã tự động nạp & lưu cấu hình mặc định!');
-        showConfigModal.value = false;
-        await initCloudRealtime(true);
+        showToast('Không thể đổi Firebase project từ trình duyệt.', 'error');
     };
 
     const saveFirebaseConfig = async () => {
-        try {
-            let text = configInput.value.trim();
-            const cfg = JSON.parse(text);
-            if (!cfg.apiKey || !cfg.projectId) throw new Error("Cấu hình thiếu apiKey hoặc projectId");
-            localStorage.setItem('firebase_config', JSON.stringify(cfg));
-            hasFirebaseConfig.value = true;
-            showToast('Đã lưu cấu hình Firebase Cloud thành công! 🚀');
-            showConfigModal.value = false;
-            await initCloudRealtime(true);
-        } catch (err) {
-            showToast('Lỗi cú pháp JSON cấu hình: ' + err.message, 'error');
-        }
+        showToast('Không thể đổi Firebase project từ trình duyệt.', 'error');
     };
 
     let hasWarnedQuota = false;
@@ -83,8 +65,7 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
         if (hasInitializedListeners && !force) return;
 
         isInitializingCloud = true;
-        const saved = localStorage.getItem('firebase_config');
-        const config = saved ? JSON.parse(saved) : DEFAULT_FIREBASE_CONFIG;
+        const config = DEFAULT_FIREBASE_CONFIG;
         if (!config || !config.apiKey) {
             hasFirebaseConfig.value = false;
             isCloudConnected.value = false;
@@ -93,7 +74,7 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
         }
 
         const app = window.initFirebaseApp ? window.initFirebaseApp(config) : null;
-        const { collection, onSnapshot, signInAnonymously, doc, setDoc, query, where, getDocs } = window.FirebaseSDK;
+        const { collection, onSnapshot, doc, setDoc, query, where } = window.FirebaseSDK;
         const db = window.firebaseDb;
 
         // Chỉ hủy listener khi người dùng chủ động yêu cầu đổi cấu hình hoặc nạp lại (force)
@@ -102,7 +83,6 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
             if (unsubShifts) { unsubShifts(); unsubShifts = null; }
             if (unsubRegistrations) { unsubRegistrations(); unsubRegistrations = null; }
             if (unsubLeaveRequests) { unsubLeaveRequests(); unsubLeaveRequests = null; }
-            if (unsubAdmins) { unsubAdmins(); unsubAdmins = null; }
             if (unsubActivities) { unsubActivities(); unsubActivities = null; }
             if (unsubCheckIns) { unsubCheckIns(); unsubCheckIns = null; }
             if (unsubSemesters) { unsubSemesters(); unsubSemesters = null; }
@@ -117,13 +97,16 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
             return;
         }
 
-        if (window.firebaseAuth && signInAnonymously) {
-            try {
-                await signInAnonymously(window.firebaseAuth);
-            } catch (e) {
-                // Ignore auth fallback if rules allow public access
-            }
+        const authUser = window.firebaseAuth?.currentUser;
+        if (!authUser) {
+            isCloudConnected.value = false;
+            isInitializingCloud = false;
+            return;
         }
+        const tokenResult = await authUser.getIdTokenResult();
+        const authRole = tokenResult.claims.role || 'member';
+        const authMemberId = String(tokenResult.claims.memberId || '').trim().toUpperCase();
+        const canReadAllMembers = authRole === 'admin' || authRole === 'superadmin';
 
         const handleSnapshotError = (err) => {
             console.warn("Firestore listener state:", err.code || err.message);
@@ -174,10 +157,12 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
             const minDate = getActiveWindowMinDate();
 
             // 1. Members: Lắng nghe danh sách thành viên & cache localStorage
-            const membersRefCol = collection(db, 'members');
-            unsubMembers = onSnapshot(membersRefCol, (snapshot) => {
+            const handleMembersSnapshot = (snapshot) => {
                 const map = new Map();
-                snapshot.forEach((docSnap) => {
+                const documents = typeof snapshot.forEach === 'function'
+                    ? (() => { const docs = []; snapshot.forEach(item => docs.push(item)); return docs; })()
+                    : (snapshot.exists() ? [snapshot] : []);
+                documents.forEach((docSnap) => {
                     const data = docSnap.data();
                     const rawId = data.id || data.mssv || data.maSV || data.studentId || data.code || data.memberId || docSnap.id;
                     const canonicalId = String(rawId).trim().toUpperCase();
@@ -187,12 +172,14 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
                         ...data,
                         id: canonicalId,
                         name: name,
+                        uid: data.uid || '',
                         docId: docSnap.id
                     });
 
                     if (map.has(canonicalId)) {
                         const existing = map.get(canonicalId);
-                        if (existing.name === canonicalId && name !== canonicalId) {
+                        const isMigratedProfile = Boolean(memberObj.uid);
+                        if (isMigratedProfile || (existing.name === canonicalId && name !== canonicalId)) {
                             map.set(canonicalId, memberObj);
                         }
                     } else {
@@ -207,11 +194,19 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
                     } catch (e) {}
                 }
                 isCloudConnected.value = true;
-            }, handleSnapshotError);
+            };
+            const membersSource = canReadAllMembers
+                ? collection(db, 'members')
+                : doc(db, 'members', authUser.uid);
+            unsubMembers = onSnapshot(membersSource, handleMembersSnapshot, handleSnapshotError);
 
             // 2. Shifts: Giới hạn đọc từ ngày 01 của tháng trước đến nay (giảm 85%+ lượt đọc)
             const shiftsRefCol = collection(db, 'shifts');
-            const shiftsQuery = (query && where) ? query(shiftsRefCol, where('date', '>=', minDate)) : shiftsRefCol;
+            const shiftsQuery = (query && where)
+                ? (canReadAllMembers
+                    ? query(shiftsRefCol, where('date', '>=', minDate))
+                    : query(shiftsRefCol, where('memberId', '==', authMemberId)))
+                : shiftsRefCol;
             unsubShifts = onSnapshot(shiftsQuery, (snapshot) => {
                 const incoming = [];
                 snapshot.forEach((docSnap) => {
@@ -247,7 +242,11 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
 
             // 3. Registrations: Giới hạn đọc từ ngày 01 của tháng trước đến nay
             const regsRefCol = collection(db, 'registrations');
-            const regsQuery = (query && where) ? query(regsRefCol, where('date', '>=', minDate)) : regsRefCol;
+            const regsQuery = (query && where)
+                ? (canReadAllMembers
+                    ? query(regsRefCol, where('date', '>=', minDate))
+                    : query(regsRefCol, where('memberId', '==', authMemberId)))
+                : regsRefCol;
             unsubRegistrations = onSnapshot(regsQuery, (snapshot) => {
                 const incoming = [];
                 snapshot.forEach((docSnap) => incoming.push(docSnap.data()));
@@ -266,7 +265,11 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
 
             // 4. Leave Requests: Giới hạn theo ngày gần đây
             const leaveRefCol = collection(db, 'leave_requests');
-            const leaveQuery = (query && where) ? query(leaveRefCol, where('date', '>=', minDate)) : leaveRefCol;
+            const leaveQuery = (query && where)
+                ? (canReadAllMembers
+                    ? query(leaveRefCol, where('date', '>=', minDate))
+                    : query(leaveRefCol, where('memberId', '==', authMemberId)))
+                : leaveRefCol;
             unsubLeaveRequests = onSnapshot(leaveQuery, (snapshot) => {
                 const incoming = [];
                 snapshot.forEach((docSnap) => incoming.push(docSnap.data()));
@@ -283,43 +286,7 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
                 isCloudConnected.value = true;
             }, handleSnapshotError);
 
-            // 5. Admin Accounts: Dùng getDocs đọc 1 lần duy nhất khi khởi tạo, không duy trì listener real-time tốn reads
-            const adminsRefCol = collection(db, 'admin_accounts');
-            if (getDocs) {
-                getDocs(adminsRefCol).then((snapshot) => {
-                    const list = [];
-                    snapshot.forEach((docSnap) => {
-                        const admData = docSnap.data();
-                        list.push(admData);
-                        const rawId = admData.id || admData.mssv || docSnap.id;
-                        const canonicalId = String(rawId).trim().toUpperCase();
-                        const admName = admData.name || admData.fullName || admData.hoTen;
-
-                        if (admName && admName !== canonicalId && !admName.startsWith('Thành viên [')) {
-                            if (membersRef && Array.isArray(membersRef.value)) {
-                                const foundIndex = membersRef.value.findIndex(m => m && String(m.id || m.mssv).trim().toUpperCase() === canonicalId);
-                                if (foundIndex !== -1) {
-                                    membersRef.value[foundIndex].name = admName;
-                                    membersRef.value[foundIndex].department = admData.department || membersRef.value[foundIndex].department || 'Ban Điều hành';
-                                    membersRef.value[foundIndex].role = 'admin';
-                                } else {
-                                    membersRef.value.push({
-                                        id: canonicalId,
-                                        mssv: canonicalId,
-                                        name: admName,
-                                        department: admData.department || 'Ban Điều hành',
-                                        role: 'admin',
-                                        targetShifts: 10
-                                    });
-                                }
-                            }
-                        }
-                    });
-                    if (list.length > 0 && adminAccounts) adminAccounts.value = list;
-                }).catch(() => {});
-            }
-
-            // 6. Activities: Giới hạn theo ngày cửa sổ hiện tại
+            // 5. Activities: Giới hạn theo ngày cửa sổ hiện tại
             const actRefCol = collection(db, 'activities');
             const actQuery = (query && where) ? query(actRefCol, where('date', '>=', minDate)) : actRefCol;
             unsubActivities = onSnapshot(actQuery, (snapshot) => {
@@ -340,7 +307,10 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
 
             // 7. Activity CheckIns
             const chkRefCol = collection(db, 'activity_checkins');
-            unsubCheckIns = onSnapshot(chkRefCol, (snapshot) => {
+            const checkInsSource = canReadAllMembers || !query || !where
+                ? chkRefCol
+                : query(chkRefCol, where('memberId', '==', authMemberId));
+            unsubCheckIns = onSnapshot(checkInsSource, (snapshot) => {
                 const list = [];
                 snapshot.forEach((docSnap) => list.push(docSnap.data()));
                 list.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
@@ -469,6 +439,29 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
         }
     };
 
+    const stopCloudRealtime = () => {
+        [
+            unsubMembers, unsubShifts, unsubRegistrations, unsubLeaveRequests,
+            unsubActivities, unsubCheckIns, unsubSemesters, unsubDepartments,
+            unsubShiftSettings, unsubActivityRegistrations
+        ].forEach(unsubscribe => {
+            if (typeof unsubscribe === 'function') unsubscribe();
+        });
+        unsubMembers = null;
+        unsubShifts = null;
+        unsubRegistrations = null;
+        unsubLeaveRequests = null;
+        unsubActivities = null;
+        unsubCheckIns = null;
+        unsubSemesters = null;
+        unsubDepartments = null;
+        unsubShiftSettings = null;
+        unsubActivityRegistrations = null;
+        hasInitializedListeners = false;
+        isInitializingCloud = false;
+        isCloudConnected.value = false;
+    };
+
     return {
         isCloudConnected,
         hasFirebaseConfig,
@@ -479,6 +472,7 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
         resetConfigToDefault,
         saveFirebaseConfig,
         initCloudRealtime,
+        stopCloudRealtime,
         fetchArchiveMonthShifts
     };
 }

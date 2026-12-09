@@ -11,8 +11,8 @@
       <!-- Fullscreen Login Gatekeeper Component -->
       <LoginGatekeeper v-if="!isLoggedIn"
                        key="login-gate"
-                       v-model:loginRole="loginRole"
                        :loginForm="loginForm"
+                       :isAuthenticating="isAuthenticating"
                        :isCloudConnected="isCloudConnected"
                        :hasFirebaseConfig="hasFirebaseConfig"
                        @login="handleLoginWithTabReset"
@@ -23,6 +23,7 @@
         <!-- App Header Component -->
         <AppHeader :isDarkMode="isDarkMode"
                    :currentUserRole="currentUserRole"
+                   :canConfigureSystem="authenticatedRole === 'superadmin'"
                    :loggedInMemberId="loggedInMemberId"
                    :isCloudConnected="isCloudConnected"
                    :hasFirebaseConfig="hasFirebaseConfig"
@@ -32,6 +33,7 @@
                    @toggle-theme="toggleTheme"
                    @open-config="openConfigModal"
                    @open-notifications="showNotificationModal = true"
+                   @open-change-password="showChangePasswordModal = true"
                    @logout="logout" />
 
         <!-- App Navigation Component -->
@@ -67,7 +69,7 @@
           <!-- TAB MỚI: QUẢN LÝ HOẠT ĐỘNG (ADMIN) HOẶC CỔNG HOẠT ĐỘNG (USER) -->
           <div v-show="currentTab === 'activities'">
             <!-- Admin View: Quản lý & Tạo hoạt động & Xem tổng lượt điểm danh -->
-            <AdminActivityManager v-if="currentUserRole === 'admin'"
+            <AdminActivityManager v-if="isAdminRole(currentUserRole)"
                                   :activities="activities"
                                   :semesters="semesters"
                                   :adminActivitySummaryStats="adminActivitySummaryStats"
@@ -222,6 +224,7 @@
           <!-- Tab 6: Quản lý Danh sách Thành viên -->
           <TabMembersList v-show="currentTab === 'members'"
                           :currentUserRole="currentUserRole"
+                          :canResetPasswords="false"
                           :members="members"
                           :departments="departments"
                           v-model:memberFilterSearch="memberFilterSearch"
@@ -240,6 +243,7 @@
                           @open-batch="openBatchModal"
                           @open-member-modal="openMemberModal"
                           @confirm-delete-member="confirmDeleteMember"
+                          @confirm-reset-password="confirmResetMemberPassword"
                           @reset-filters="resetMemberFilters" />
         </main>
       </div>
@@ -262,6 +266,7 @@
                  :editingMember="editingMember"
                  :memberForm="memberForm"
                  :departments="departments"
+                 :currentUserRole="authenticatedRole"
                  @close="showMemberModal = false"
                  @save="saveMember"
                  @add-department="addDepartment" />
@@ -272,6 +277,11 @@
                       @save="saveBatchMembers" />
 
     <ConfirmDeleteModal :deleteModal="deleteModal" />
+
+    <ChangePasswordModal :show="showChangePasswordModal"
+                         :isSubmitting="isChangingPassword"
+                         @close="showChangePasswordModal = false"
+                         @submit="handleOptionalPasswordChange" />
 
     <!-- Modals cho Quản lý Hoạt Động & Điểm danh -->
     <ActivityDetailModal :show="showActivityDetailModal"
@@ -328,6 +338,7 @@ import * as XLSX from 'xlsx';
 import { exportExcelFile } from './utils/fileExport.js';
 import { sanitizeExcelRecords } from './utils/excelSafety.js';
 import { useAnime } from './composables/useAnime.js';
+import { isAdminRole, isSuperadminRole } from './domain/accessControl.js';
 
 // Components
 import Toast from './components/common/Toast.vue';
@@ -335,6 +346,7 @@ import NetworkStatusBanner from './components/common/NetworkStatusBanner.vue';
 import AppHeader from './components/common/AppHeader.vue';
 import AppNavigation from './components/common/AppNavigation.vue';
 import LoginGatekeeper from './components/auth/LoginGatekeeper.vue';
+import ChangePasswordModal from './components/auth/ChangePasswordModal.vue';
 import TabShiftEntry from './components/tabs/TabShiftEntry.vue';
 import TabShiftRegister from './components/tabs/TabShiftRegister.vue';
 import TabMyRegisteredShifts from './components/tabs/TabMyRegisteredShifts.vue';
@@ -359,6 +371,7 @@ import NotificationModal from './components/modals/NotificationModal.vue';
 const currentTab = ref('activities');
 const showMobileMenu = ref(false);
 const showNotificationModal = ref(false);
+const showChangePasswordModal = ref(false);
 const mainContentRef = ref(null);
 
 const { toast, showToast } = useToast();
@@ -369,15 +382,24 @@ const { initPushNotifications, syncAllUpcomingShiftReminders } = useNotification
 const { animateTabEnter } = useAnime();
 
 // Composables wiring
-const authModule = useAuth(() => members.value);
-const { isLoggedIn, loginRole, loginForm, currentUserRole, loggedInMemberId, adminAccounts, handleLogin, logout } = authModule;
+const authModule = useAuth();
+const {
+  isLoggedIn, isAuthenticating, loginForm, currentUserRole, authenticatedRole,
+  loggedInMemberId, isChangingPassword,
+  handleLogin, changePassword, logout
+} = authModule;
 
-const membersModule = useMembers(currentUserRole, loggedInMemberId, null, null, null);
+const handleOptionalPasswordChange = async (form) => {
+  const succeeded = await changePassword(form);
+  if (succeeded) showChangePasswordModal.value = false;
+};
+
+const membersModule = useMembers(authenticatedRole, loggedInMemberId, null, null, null);
 const {
   members, departments, addDepartment, memberFilterSearch, memberFilterDept, memberFilterTarget,
   memberFilterType, memberFilterStatus, resetMemberFilters,
   getDeptColorClass, getMemberTypeLabel, getMemberStatusLabel, filteredMembersList, showMemberModal, editingMember, memberForm,
-  openMemberModal, saveMember, confirmDeleteMember, showBatchModal, batchText,
+  openMemberModal, saveMember, confirmDeleteMember, confirmResetMemberPassword, showBatchModal, batchText,
   openBatchModal, saveBatchMembers, pushAllMembersToCloud, deleteModal
 } = membersModule;
 
@@ -403,10 +425,10 @@ const {
   exportShiftScheduleMatrixExcel
 } = shiftsModule;
 
-const cloudModule = useCloud(members, shifts, registrations, leaveRequests, adminAccounts, activities, activityCheckIns, semesters, departments, shiftSettings, activityRegistrations);
+const cloudModule = useCloud(members, shifts, registrations, leaveRequests, activities, activityCheckIns, semesters, departments, shiftSettings, activityRegistrations);
 const {
   isCloudConnected, hasFirebaseConfig, showConfigModal, configInput, cloudStatusText,
-  openConfigModal, resetConfigToDefault, saveFirebaseConfig, initCloudRealtime, fetchArchiveMonthShifts
+  openConfigModal, resetConfigToDefault, saveFirebaseConfig, initCloudRealtime, stopCloudRealtime, fetchArchiveMonthShifts
 } = cloudModule;
 
 // Modal States for Activities
@@ -450,7 +472,13 @@ const handleConfirmLeaveActivity = async (payload) => {
     const selectedShiftIds = (typeof payload === 'object' && Array.isArray(payload.selectedShiftIds)) ? payload.selectedShiftIds : [];
     const selectedShifts = (typeof payload === 'object' && Array.isArray(payload.selectedShifts)) ? payload.selectedShifts : [];
 
-    await requestLeaveActivity(act.id, reason, selectedShifts);
+    const result = await requestLeaveActivity(act.id, reason, selectedShifts);
+    if (!result) return;
+    const existingIndex = leaveRequests.value.findIndex(item => item.id === result.leaveRequest.id);
+    if (existingIndex >= 0) leaveRequests.value[existingIndex] = result.leaveRequest;
+    else leaveRequests.value.unshift(result.leaveRequest);
+    showLeaveActivityModal.value = false;
+    return;
 
     const memberId = loggedInMemberId.value || '';
     const canonicalId = String(memberId).trim().toUpperCase();
@@ -507,6 +535,19 @@ const handleConfirmLeaveActivity = async (payload) => {
 const handleUpdateLeaveStatus = async (l, newStatus) => {
   await updateLeaveStatus(l, newStatus);
   if (l.isActivity || l.activityId) {
+    const normalizedStatus = newStatus === 'Đồng ý' ? 'Đã duyệt' : newStatus;
+    const checkIn = activityCheckIns.value.find(item =>
+      item.activityId === l.activityId && String(item.memberId).toUpperCase() === String(l.memberId).toUpperCase()
+    );
+    if (normalizedStatus === 'Đã duyệt') {
+      if (checkIn) Object.assign(checkIn, { status: 'leave', leaveApproved: true });
+      if (Array.isArray(l.selectedShiftIds)) {
+        activityRegistrations.value = activityRegistrations.value.filter(item => !l.selectedShiftIds.includes(item.id));
+      }
+    } else if (normalizedStatus === 'Đã từ chối' && checkIn) {
+      activityCheckIns.value = activityCheckIns.value.filter(item => item.id !== checkIn.id);
+    }
+    return;
     const actId = l.activityId;
     const mId = String(l.memberId).trim().toUpperCase();
     const chk = activityCheckIns.value.find(
@@ -614,9 +655,9 @@ const handleUserActivityCheckIn = (payload) => {
   }
 };
 
-const handleLoginWithTabReset = () => {
-  handleLogin();
-  if (isLoggedIn.value) {
+const handleLoginWithTabReset = async () => {
+  const success = await handleLogin();
+  if (success) {
     currentTab.value = 'activities';
   }
 };
@@ -681,17 +722,18 @@ const userRoleBadgeText = computed(() => {
   const displayStr = (name && name !== loggedInMemberId.value)
     ? `${name} (${loggedInMemberId.value})`
     : loggedInMemberId.value;
-  return currentUserRole.value === 'admin' ? `Quản Trị Viên: ${displayStr}` : `Thành Viên: ${displayStr}`;
+  if (isSuperadminRole(authenticatedRole.value)) return `Superadmin: ${displayStr}`;
+  return isAdminRole(currentUserRole.value) ? `Quản Trị Viên: ${displayStr}` : `Thành Viên: ${displayStr}`;
 });
-const leaveListTitle = computed(() => currentUserRole.value === 'admin' ? 'Quản Lý & Duyệt Đơn Xin Nghỉ Phép' : 'Danh Sách Đơn Xin Nghỉ Phép Của Tôi');
+const leaveListTitle = computed(() => isAdminRole(currentUserRole.value) ? 'Quản Lý & Duyệt Đơn Xin Nghỉ Phép' : 'Danh Sách Đơn Xin Nghỉ Phép Của Tôi');
 const getLeaveStatusBadgeText = (status) => status === 'Chờ duyệt' ? '⏳ Chờ xét duyệt' : (status === 'Đã duyệt' ? '✅ Đã duyệt' : '✕ Đã từ chối');
 const formatCreatedAt = (dt) => dt ? new Date(dt).toLocaleString('vi-VN') : 'vừa xong';
-const pieChartTitle = computed(() => currentUserRole.value === 'admin' ? 'Biểu Đồ Tròn: Phân Bổ Thành Viên Theo Chỉ Tiêu (10 Ca/Tháng)' : 'Biểu Đồ Tròn: Tiến Độ Ca Trực Cá Nhân (10 Ca/Tháng)');
-const historySubtitle = computed(() => currentUserRole.value === 'admin' ? 'Danh sách toàn bộ ca trực ghi nhận từ sổ gốc' : 'Nhật ký các ca trực cá nhân của tôi');
+const pieChartTitle = computed(() => isAdminRole(currentUserRole.value) ? 'Biểu Đồ Tròn: Phân Bổ Thành Viên Theo Chỉ Tiêu (10 Ca/Tháng)' : 'Biểu Đồ Tròn: Tiến Độ Ca Trực Cá Nhân (10 Ca/Tháng)');
+const historySubtitle = computed(() => isAdminRole(currentUserRole.value) ? 'Danh sách toàn bộ ca trực ghi nhận từ sổ gốc' : 'Nhật ký các ca trực cá nhân của tôi');
 
 // Số lượng thông báo chưa xem trên chuông thông báo
 const unreadNotificationCount = computed(() => {
-  if (currentUserRole.value === 'admin') {
+  if (isAdminRole(currentUserRole.value)) {
     return pendingLeaveCount.value || 0;
   }
   const myId = String(loggedInMemberId.value || '').trim().toLowerCase();
@@ -723,7 +765,7 @@ const unreadNotificationCount = computed(() => {
 
 // Navigation Tabs Config (Roles Separation)
 const tabs = computed(() => {
-  const isAdmin = currentUserRole.value === 'admin';
+  const isAdmin = isAdminRole(currentUserRole.value);
   const list = [
     {
       id: 'activities',
@@ -847,17 +889,22 @@ watch(selectedMonth, (newMonth) => {
   }
 });
 
+watch(isLoggedIn, (authenticated) => {
+  if (authenticated) initCloudRealtime(true);
+  else stopCloudRealtime();
+});
+
 onMounted(() => {
   applyTheme();
   setupNotifications();
 
   const tryConnectCloud = () => {
-    if (window.FirebaseSDK && window.firebaseDb) {
+    if (isLoggedIn.value && window.FirebaseSDK && window.firebaseDb) {
       initCloudRealtime();
     }
   };
 
-  if (window.FirebaseSDK && window.firebaseDb) {
+  if (isLoggedIn.value && window.FirebaseSDK && window.firebaseDb) {
     tryConnectCloud();
   } else {
     window.addEventListener('firebase-sdk-ready', tryConnectCloud, { once: true });
