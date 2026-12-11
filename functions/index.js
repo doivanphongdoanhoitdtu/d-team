@@ -23,11 +23,12 @@ exports.setUserRole = onCall(callableOptions, async (request) => {
   const targetUser = await auth.getUser(targetUid);
   const accessRef = db.doc('system_settings/access_control');
   const memberId = String(targetUser.customClaims?.memberId || '').trim().toUpperCase();
-  const status = String(targetUser.customClaims?.status || 'active');
+  const claimStatus = String(targetUser.customClaims?.status || 'active');
   const actorRoleRef = db.doc(`access_roles/${request.auth.uid}`);
   const targetRoleRef = db.doc(`access_roles/${targetUid}`);
   const auditRef = db.collection('audit_logs').doc();
   let currentRole = normalizeRole(targetUser.customClaims?.role);
+  let status;
 
   await db.runTransaction(async (transaction) => {
     const [accessSnapshot, actorRoleSnapshot, targetRoleSnapshot] = await Promise.all([
@@ -35,8 +36,13 @@ exports.setUserRole = onCall(callableOptions, async (request) => {
       transaction.get(actorRoleRef),
       transaction.get(targetRoleRef)
     ]);
-    const actorRole = normalizeRole(actorRoleSnapshot.data()?.role || request.auth.token.role);
+    const actorAccess = actorRoleSnapshot.data();
+    if (actorAccess?.status !== 'active') {
+      throw new HttpsError('permission-denied', 'Tài khoản quản trị không hoạt động.');
+    }
+    const actorRole = normalizeRole(actorAccess.role);
     currentRole = normalizeRole(targetRoleSnapshot.data()?.role || currentRole);
+    status = targetRoleSnapshot.data()?.status || claimStatus;
     const superadminUids = accessSnapshot.data()?.superadminUids || [];
 
     try {
@@ -763,10 +769,10 @@ exports.upsertMemberProfile = onCall(callableOptions, async (request) => {
   targetUid = user.uid;
   const currentAccess = await getServerAccess(targetUid);
   const currentRole = normalizeRole(currentAccess?.role || user.customClaims?.role);
-  if (currentRole === 'superadmin' && actor.role !== 'superadmin') {
-    throw new HttpsError('permission-denied', 'Admin không được chỉnh sửa hồ sơ Superadmin.');
+  if (currentRole === 'superadmin') {
+    throw new HttpsError('permission-denied', 'Hãy dùng biểu mẫu quản lý thành viên để cập nhật hồ sơ Superadmin.');
   }
-  const role = currentRole === 'superadmin' ? 'superadmin' : (currentRole === 'admin' ? 'admin' : 'member');
+  const role = currentRole;
   const mustChangePassword = false;
   await auth.updateUser(targetUid, {
     displayName: profile.name,

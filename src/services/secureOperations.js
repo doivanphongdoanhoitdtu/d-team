@@ -173,13 +173,14 @@ export async function saveShiftSettingsSecurely(rawSettings) {
     return { ok: true, settings };
 }
 
-export async function upsertMemberProfileSecurely(rawProfile, targetUid = '', roleChange = null) {
+export async function upsertMemberProfileSecurely(rawProfile, targetUid = '', roleChange = null, statusChange = null) {
     const user = requireFirebaseUser();
     const uid = cleanText(targetUid, 128);
     if (!uid) throw new Error('Spark không thể tạo Firebase Auth user từ trình duyệt. Hãy provision tài khoản bằng script quản trị trước.');
     const profileRef = doc(db, 'members', uid);
     const accessRef = doc(db, 'access_roles', uid);
     const auditRef = roleChange ? doc(collection(db, 'audit_logs')) : null;
+    const statusAuditRef = statusChange ? doc(collection(db, 'audit_logs')) : null;
     let savedProfile;
     await runTransaction(db, async (transaction) => {
         const actor = await getActorAccess(transaction, user);
@@ -191,6 +192,23 @@ export async function upsertMemberProfileSecurely(rawProfile, targetUid = '', ro
         const current = profileSnapshot.data();
         const access = accessSnapshot.data();
         let nextRole = access.role || current.role || 'member';
+        const statusChanged = access.status !== rawProfile.status;
+        if (access.role === 'superadmin' && (statusChanged || current.status !== rawProfile.status)) {
+            if (actor.role !== 'superadmin' || user.uid === uid) {
+                throw new Error('Chỉ một Superadmin khác đang hoạt động mới được đổi trạng thái tài khoản này.');
+            }
+            if (!statusChange || statusChange.expectedStatus !== access.status || !statusChanged) {
+                throw new Error('Trạng thái tài khoản đã thay đổi. Hãy mở lại hồ sơ và thử lại.');
+            }
+            const reason = String(statusChange.reason || '').trim();
+            if (!reason || reason.length > 300) throw new Error('Nhập lý do đổi trạng thái từ 1 đến 300 ký tự.');
+            transaction.set(statusAuditRef, {
+                action: 'superadmin_status_changed', actorUid: user.uid, targetUid: uid,
+                oldStatus: access.status, newStatus: rawProfile.status, reason, createdAt: serverTimestamp()
+            });
+        } else if (statusChange) {
+            throw new Error('Trạng thái hoặc vai trò tài khoản đã thay đổi. Hãy mở lại hồ sơ và thử lại.');
+        }
         if (roleChange) {
             const { expectedRole, newRole, reason } = roleChange;
             if (actor.role !== 'superadmin' || user.uid === uid
@@ -219,9 +237,10 @@ export async function upsertMemberProfileSecurely(rawProfile, targetUid = '', ro
             updatedByUid: user.uid
         };
         transaction.set(profileRef, { ...savedProfile, updatedAt: serverTimestamp() }, { merge: true });
-        if (roleChange || access.status !== rawProfile.status) {
+        if (roleChange || statusChanged) {
             transaction.update(accessRef, {
                 ...(roleChange ? { role: nextRole, roleChangeId: auditRef.id } : {}),
+                ...(statusChange ? { statusChangeId: statusAuditRef.id } : {}),
                 status: rawProfile.status,
                 updatedByUid: user.uid,
                 updatedAt: serverTimestamp()

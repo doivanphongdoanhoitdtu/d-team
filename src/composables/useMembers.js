@@ -129,7 +129,7 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         if (!isAdminRole(role)) return showToast('Chỉ Quản trị viên mới có quyền quản lý thành viên!', 'error');
         if (m) {
             editingMember.value = m;
-            memberForm.value = { ...normalizeMember(m), targetShifts: m.targetShifts || 10, roleChangeReason: '' };
+            memberForm.value = { ...normalizeMember(m), targetShifts: m.targetShifts || 10, roleChangeReason: '', statusChangeReason: '' };
         } else {
             return showToast('Gói Spark không thể tạo Firebase Auth user từ web. Hãy dùng script provision-users trước.', 'warning');
         }
@@ -148,7 +148,7 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         if (!previousMember?.uid && !previousMember?.docId) {
             return showToast('Hồ sơ chưa liên kết Firebase UID. Hãy chạy provision-users trước.', 'error');
         }
-        const { role: selectedRole, roleChangeReason, ...profileFields } = memberForm.value;
+        const { role: selectedRole, roleChangeReason, statusChangeReason, ...profileFields } = memberForm.value;
         const roleChange = selectedRole !== previousRole
             ? { expectedRole: previousRole, newRole: selectedRole, reason: String(roleChangeReason || '').trim() }
             : null;
@@ -158,6 +158,16 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
         }
         if (roleChange && (!roleChange.reason || roleChange.reason.length > 300)) {
             return showToast('Nhập lý do đổi vai trò từ 1 đến 300 ký tự.', 'error');
+        }
+        const originalStatus = editingMember.value?.status;
+        const statusChange = previousRole === 'superadmin' && memberForm.value.status !== originalStatus
+            ? { expectedStatus: originalStatus, reason: String(statusChangeReason || '').trim() }
+            : null;
+        if (statusChange && (!isSuperadminRole(role) || loggedInMemberIdRef.value === mId)) {
+            return showToast('Chỉ một Superadmin khác đang hoạt động mới được đổi trạng thái tài khoản này.', 'error');
+        }
+        if (statusChange && (!statusChange.reason || statusChange.reason.length > 300)) {
+            return showToast('Nhập lý do đổi trạng thái từ 1 đến 300 ký tự.', 'error');
         }
         const now = new Date().toISOString();
         const mData = toPlainObject(normalizeMember({
@@ -184,7 +194,7 @@ export function useMembers(currentUserRoleRef, loggedInMemberIdRef, shiftsRef, r
 
         try {
             const targetUid = previousMember?.uid || previousMember?.docId || '';
-            const result = await upsertMemberProfileSecurely(mData, targetUid, roleChange);
+            const result = await upsertMemberProfileSecurely(mData, targetUid, roleChange, statusChange);
             const saved = { ...mData, ...result.profile };
             const idx = members.value.findIndex(m => m.id === mId);
             if (idx !== -1) members.value[idx] = saved;

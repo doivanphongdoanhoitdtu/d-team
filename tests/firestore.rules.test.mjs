@@ -198,6 +198,78 @@ test('admin changes member status atomically in profile and access role', async 
   await loadActiveSessionProfile(memberDb, 'member-uid');
 });
 
+function superadminStatusBatch(db, {
+  actorUid = 'root-uid', targetUid = 'other-root-uid', oldStatus = 'active', newStatus = 'inactive',
+  auditId = 'status-change', reason = 'Tạm ngưng theo quyết định bàn giao', audit = true
+} = {}) {
+  const batch = writeBatch(db);
+  const update = { status: newStatus, updatedByUid: actorUid, updatedAt: serverTimestamp() };
+  batch.update(doc(db, 'members', targetUid), update);
+  batch.update(doc(db, 'access_roles', targetUid), audit ? { ...update, statusChangeId: auditId } : update);
+  if (audit) batch.set(doc(db, 'audit_logs', auditId), {
+    action: 'superadmin_status_changed', actorUid, targetUid,
+    oldStatus, newStatus, reason, createdAt: serverTimestamp()
+  });
+  return batch;
+}
+
+test('admins may edit a superadmin profile without changing account status', async () => {
+  const admin = environment.authenticatedContext('admin-uid', { role: 'superadmin' }).firestore();
+  await assertSucceeds(updateDoc(doc(admin, 'members', 'root-uid'), {
+    name: 'Cập nhật hồ sơ', updatedByUid: 'admin-uid', updatedAt: serverTimestamp()
+  }));
+  await assertFails(superadminStatusBatch(admin, {
+    actorUid: 'admin-uid', targetUid: 'root-uid', audit: false
+  }).commit());
+});
+
+test('a superadmin cannot change their own status or remove the last active superadmin', async () => {
+  const root = environment.authenticatedContext('root-uid').firestore();
+  await assertFails(superadminStatusBatch(root, { targetUid: 'root-uid' }).commit());
+  await loadActiveSessionProfile(root, 'root-uid');
+});
+
+test('another active superadmin can suspend and restore a superadmin with a recorded reason', async () => {
+  const root = environment.authenticatedContext('root-uid').firestore();
+  const other = environment.authenticatedContext('other-root-uid').firestore();
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    const profile = (await getDoc(doc(db, 'members', 'root-uid'))).data();
+    const access = (await getDoc(doc(db, 'access_roles', 'root-uid'))).data();
+    await setDoc(doc(db, 'members', 'other-root-uid'), {
+      ...profile, uid: 'other-root-uid', id: 'S002', memberId: 'S002'
+    });
+    await setDoc(doc(db, 'access_roles', 'other-root-uid'), { ...access, memberId: 'S002' });
+  });
+  await assertFails(superadminStatusBatch(root, { audit: false }).commit());
+  await assertFails(superadminStatusBatch(root, { reason: '   ' }).commit());
+  await assertSucceeds(superadminStatusBatch(root).commit());
+  await assert.rejects(loadActiveSessionProfile(other, 'other-root-uid'), /không có quyền truy cập/);
+  await assertFails(superadminStatusBatch(other, {
+    actorUid: 'other-root-uid', targetUid: 'root-uid', auditId: 'inactive-actor'
+  }).commit());
+  const audit = (await getDoc(doc(root, 'audit_logs', 'status-change'))).data();
+  assert.equal(audit.reason, 'Tạm ngưng theo quyết định bàn giao');
+  assert.equal(audit.oldStatus, 'active');
+  assert.equal(audit.newStatus, 'inactive');
+  await assertSucceeds(superadminStatusBatch(root, {
+    oldStatus: 'inactive', newStatus: 'active', auditId: 'reactivation', reason: 'Kết thúc thời gian bàn giao'
+  }).commit());
+  await loadActiveSessionProfile(other, 'other-root-uid');
+
+  const results = await Promise.allSettled([
+    superadminStatusBatch(root, { auditId: 'suspend-other' }).commit(),
+    superadminStatusBatch(other, {
+      actorUid: 'other-root-uid', targetUid: 'root-uid', auditId: 'suspend-root'
+    }).commit()
+  ]);
+  assert.ok(results.filter(result => result.status === 'fulfilled').length <= 1);
+  const admin = environment.authenticatedContext('admin-uid').firestore();
+  const accessRecords = await Promise.all(['root-uid', 'other-root-uid'].map(uid =>
+    getDoc(doc(admin, 'access_roles', uid))));
+  assert.ok(accessRecords.some(record => record.data().status === 'active'));
+});
+
 test('members can get only their own active access role and role listing stays denied', async () => {
   const memberDb = environment.authenticatedContext('member-uid').firestore();
   const adminDb = environment.authenticatedContext('admin-uid').firestore();

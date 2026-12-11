@@ -72,12 +72,22 @@
           </div>
 
           <div>
-            <label class="block text-xs font-semibold text-slate-700 uppercase mb-1">Trạng Thái Tài Khoản <span class="text-red-500">*</span></label>
-            <select v-model="memberForm.status" required class="w-full border border-slate-300 rounded-lg p-2.5 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white font-semibold">
+            <label for="member-account-status" class="block text-xs font-semibold text-slate-700 uppercase mb-1">Trạng Thái Tài Khoản <span v-if="canEditStatus" class="text-red-500">*</span></label>
+            <select id="member-account-status" v-model="memberForm.status" :disabled="!canEditStatus" :required="canEditStatus"
+                    :aria-describedby="canEditStatus ? undefined : 'member-account-status-help'"
+                    class="w-full border border-slate-300 rounded-lg p-2.5 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white font-semibold disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed">
               <option value="active">Đang hoạt động</option>
               <option value="inactive">Tạm ngưng</option>
               <option value="graduated">Đã tốt nghiệp</option>
             </select>
+            <p v-if="!canEditStatus" id="member-account-status-help" class="mt-1 text-xs text-slate-600">
+              Chỉ một Superadmin khác đang hoạt động mới được đổi trạng thái tài khoản này.
+            </p>
+            <label v-if="canEditStatus && isSuperadminAccount && memberForm.status !== editingMember.status"
+                   class="block text-xs font-semibold text-slate-700 mt-2">
+              Lý do đổi trạng thái
+              <input v-model="memberForm.statusChangeReason" required maxlength="300" class="block w-full border border-slate-300 rounded-lg p-2.5 mt-1">
+            </label>
           </div>
 
           <div>
@@ -106,6 +116,9 @@ const roleLabels = { member: 'Thành viên', admin: 'Quản trị viên', supera
 const canEditRole = computed(() => props.currentUserRole === 'superadmin'
   && ['member', 'admin'].includes(props.editingMember?.role)
   && props.editingMember.id !== props.loggedInMemberId);
+const isSuperadminAccount = computed(() => props.editingMember?.role === 'superadmin');
+const canEditStatus = computed(() => !isSuperadminAccount.value
+  || (props.currentUserRole === 'superadmin' && props.editingMember.id !== props.loggedInMemberId));
 
 const showAddDeptInput = ref(false);
 const newDeptName = ref('');

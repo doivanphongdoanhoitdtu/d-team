@@ -209,13 +209,13 @@ service cloud.firestore {
         && request.resource.data.role != resource.data.role;
     }
 
-    function roleAuditPath(id) {
+    function auditPath(id) {
       return /databases/$(database)/documents/audit_logs/$(id);
     }
 
     function linkedRoleAudit(uid, id) {
-      let audit = getAfter(roleAuditPath(id)).data;
-      return !exists(roleAuditPath(id))
+      let audit = getAfter(auditPath(id)).data;
+      return !exists(auditPath(id))
         && audit.action == 'member_role_changed'
         && audit.targetUid == uid
         && audit.oldRole == resource.data.role
@@ -234,6 +234,37 @@ service cloud.firestore {
         && getAfter(target).data.roleChangeId == id;
     }
 
+    function canChangeSuperadminStatus(uid) {
+      return isSuperadmin() && uid != request.auth.uid
+        && getAfter(accessPath(request.auth.uid)).data.role == 'superadmin'
+        && getAfter(accessPath(request.auth.uid)).data.status == 'active';
+    }
+
+    function validSuperadminStatusChange(uid) {
+      let id = request.resource.data.statusChangeId;
+      let audit = getAfter(auditPath(id)).data;
+      return resource.data.role == 'superadmin'
+        && request.resource.data.status != resource.data.status
+        && canChangeSuperadminStatus(uid)
+        && !exists(auditPath(id))
+        && audit.action == 'superadmin_status_changed'
+        && audit.targetUid == uid
+        && audit.oldStatus == resource.data.status
+        && audit.newStatus == request.resource.data.status;
+    }
+
+    function validSuperadminStatusAudit(id, data) {
+      let target = accessPath(data.targetUid);
+      return data.keys().hasOnly(['action', 'actorUid', 'targetUid', 'oldStatus', 'newStatus', 'reason', 'createdAt'])
+        && data.targetUid is string && canChangeSuperadminStatus(data.targetUid)
+        && data.oldStatus != data.newStatus
+        && data.reason is string && data.reason.size() <= 300 && data.reason.matches('.*[^\\s].*')
+        && get(target).data.role == 'superadmin'
+        && get(target).data.status == data.oldStatus
+        && getAfter(target).data.status == data.newStatus
+        && getAfter(target).data.statusChangeId == id;
+    }
+
     match /members/{uid} {
       allow read: if isAdmin() || (accountReady() && request.auth.uid == uid);
       allow create, delete: if false;
@@ -250,7 +281,8 @@ service cloud.firestore {
         && request.resource.data.updatedByUid == request.auth.uid
         && request.resource.data.updatedAt == request.time
         && (request.resource.data.status == resource.data.status
-          || getAfter(accessPath(uid)).data.status == request.resource.data.status);
+          || ((get(accessPath(uid)).data.role != 'superadmin' || canChangeSuperadminStatus(uid))
+            && getAfter(accessPath(uid)).data.status == request.resource.data.status));
     }
 
     match /admin_accounts/{document=**} {
@@ -262,8 +294,13 @@ service cloud.firestore {
       allow list: if false;
       allow create, delete: if false;
       allow update: if isAdmin()
-        && (request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['status', 'updatedByUid', 'updatedAt'])
+        && ((request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'updatedByUid', 'updatedAt'])
+            && (resource.data.role != 'superadmin' || request.resource.data.status == resource.data.status))
+          || (request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'statusChangeId', 'updatedByUid', 'updatedAt'])
+            && request.resource.data.get('statusChangeId', null) is string
+            && validSuperadminStatusChange(uid))
           || (validRoleChange(uid)
             && request.resource.data.diff(resource.data).affectedKeys()
               .hasOnly(['status', 'role', 'roleChangeId', 'updatedByUid', 'updatedAt'])
@@ -439,7 +476,9 @@ service cloud.firestore {
         && request.resource.data.actorUid == request.auth.uid
         && request.resource.data.createdAt == request.time
         && (request.resource.data.get('action', '') != 'member_role_changed'
-          || validRoleAudit(id, request.resource.data));
+          || validRoleAudit(id, request.resource.data))
+        && (request.resource.data.get('action', '') != 'superadmin_status_changed'
+          || validSuperadminStatusAudit(id, request.resource.data));
       allow update, delete: if false;
     }
 
