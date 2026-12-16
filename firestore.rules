@@ -42,6 +42,19 @@ service cloud.firestore {
           || (data.keys().hasAny(['memberId']) && data.memberId == access().memberId));
     }
 
+    function registrationIdFor(id, ownerId) {
+      let suffix = '__' + ownerId;
+      let start = id.size() - suffix.size();
+      return start > 0 && id[start:id.size()] == suffix;
+    }
+
+    function dayCounterIdFor(id, ownerId) {
+      let prefix = ownerId + '__';
+      return id.size() == prefix.size() + 10
+        && id[0:prefix.size()] == prefix
+        && id[prefix.size():id.size()].matches('[0-9]{4}-[0-9]{2}-[0-9]{2}');
+    }
+
     function targetMemberIsValid(data) {
       return data.ownerUid is string
         && exists(memberPath(data.ownerUid))
@@ -316,6 +329,9 @@ service cloud.firestore {
 
     match /registrations/{id} {
       allow read: if isAdmin() || owns(resource.data);
+      // The registration transaction checks both document IDs before creating a new record.
+      allow get: if accountReady() && resource == null
+        && (registrationIdFor(id, request.auth.uid) || registrationIdFor(id, access().memberId));
       allow create: if validRegistrationCreate(id);
       allow update: if validRegistrationCheckIn(id) || validRegistrationCancel(id);
       allow delete: if false;
@@ -400,6 +416,13 @@ service cloud.firestore {
 
     match /member_day_counters/{id} {
       allow read: if isAdmin() || (accountReady() && resource.data.ownerUid == request.auth.uid);
+      allow get: if accountReady() && (
+        (resource == null && dayCounterIdFor(id, request.auth.uid))
+        || (dayCounterIdFor(id, access().memberId)
+          && (resource == null
+            || (resource.data.get('memberId', access().memberId) == access().memberId
+              && resource.data.get('ownerUid', request.auth.uid) == request.auth.uid)))
+      );
       allow create: if accountReady()
         && id == request.resource.data.ownerUid + '__' + request.resource.data.date
         && (request.resource.data.ownerUid == request.auth.uid || isAdmin())

@@ -75,16 +75,15 @@ function registrationData({ ownerUid = 'member-uid', memberId = 'M001', memberTy
   };
 }
 
-async function seedRegistration(db, options = {}) {
+function writeRegistration(db, writer, options = {}) {
   const registration = registrationData(options);
   const ownerUid = registration.ownerUid;
   const counterId = `${ownerUid}__2026-12-09`;
   const counters = registration.quotaGroup === 'official'
     ? { official: 1, collaborator: 0, unclassified: 0 }
     : { official: 0, collaborator: 1, unclassified: 0 };
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'registrations', registration.id), registration);
-  batch.set(doc(db, 'shift_instances', INSTANCE_ID), {
+  writer.set(doc(db, 'registrations', registration.id), registration);
+  writer.set(doc(db, 'shift_instances', INSTANCE_ID), {
     id: INSTANCE_ID,
     date: '2026-12-09',
     shiftId: 'Ca 1',
@@ -94,7 +93,7 @@ async function seedRegistration(db, options = {}) {
     lastMutation: { type: 'register', registrationId: registration.id, ownerUid },
     updatedAt: serverTimestamp()
   });
-  batch.set(doc(db, 'member_day_counters', counterId), {
+  writer.set(doc(db, 'member_day_counters', counterId), {
     id: counterId,
     ownerUid,
     memberId: registration.memberId,
@@ -103,6 +102,11 @@ async function seedRegistration(db, options = {}) {
     lastRegistrationId: registration.id,
     updatedAt: serverTimestamp()
   });
+}
+
+async function seedRegistration(db, options = {}) {
+  const batch = writeBatch(db);
+  writeRegistration(db, batch, options);
   await batch.commit();
 }
 
@@ -338,9 +342,37 @@ test('admin can save Spark shift settings, member cannot', async () => {
 
 test('member registers own shift with atomic instance and day counters', async () => {
   const db = environment.authenticatedContext('member-uid', { role: 'member', memberId: 'M001' }).firestore();
-  await assertSucceeds(seedRegistration(db));
+  const refs = [
+    doc(db, 'shift_instances', INSTANCE_ID),
+    doc(db, 'registrations', MEMBER_REG_ID),
+    doc(db, 'member_day_counters', MEMBER_COUNTER_ID),
+    doc(db, 'registrations', `${INSTANCE_ID}__M001`),
+    doc(db, 'member_day_counters', 'M001__2026-12-09')
+  ];
+  await assertSucceeds(runTransaction(db, async (transaction) => {
+    const snapshots = await Promise.all(refs.map(ref => transaction.get(ref)));
+    assert.ok(snapshots.every(snapshot => !snapshot.exists()));
+    writeRegistration(db, transaction);
+  }));
   await assertSucceeds(getDoc(doc(db, 'registrations', MEMBER_REG_ID)));
   await assertSucceeds(getDoc(doc(db, 'member_day_counters', MEMBER_COUNTER_ID)));
+});
+
+test('members can read their legacy day counter while other accounts stay denied', async () => {
+  const legacyId = 'M001__2026-12-09';
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'member_day_counters', legacyId), {
+      memberId: 'M001', date: '2026-12-09', activeShiftCount: 1
+    });
+  });
+  const memberDb = environment.authenticatedContext('member-uid').firestore();
+  const otherDb = environment.authenticatedContext('other-uid').firestore();
+  const anonymousDb = environment.unauthenticatedContext().firestore();
+  assert.equal((await getDoc(doc(memberDb, 'member_day_counters', legacyId))).data().activeShiftCount, 1);
+  await assertFails(getDoc(doc(otherDb, 'member_day_counters', legacyId)));
+  await assertFails(getDoc(doc(otherDb, 'member_day_counters', MEMBER_COUNTER_ID)));
+  await assertFails(getDoc(doc(otherDb, 'registrations', MEMBER_REG_ID)));
+  await assertFails(getDoc(doc(anonymousDb, 'registrations', MEMBER_REG_ID)));
 });
 
 test('member cannot register for another account', async () => {
