@@ -120,7 +120,8 @@
                    class="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 dark:text-white rounded-lg p-2 text-xs focus:ring-2 focus:ring-sky-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed">
             <div class="flex items-center justify-between mt-1 text-[11px]" v-if="regForm.date">
               <span class="text-sky-600 dark:text-sky-400 font-medium">📅 {{ getWeekNameFromDate(regForm.date) }}</span>
-              <span class="font-bold" :class="isRegDateFull ? 'text-rose-600' : 'text-emerald-600'">
+              <span v-if="registrationMemberMessage" class="text-amber-700">{{ registrationMemberMessage }}</span>
+              <span v-else class="font-bold" :class="isRegDateFull ? 'text-rose-600' : 'text-emerald-600'">
                 {{ isRegDateFull ? '🔴 Quota loại của bạn đã kín' : `🟢 Còn ca phù hợp (${dynamicShiftTypes.length - getTakenShiftsCountForDate(regForm.date)}/${dynamicShiftTypes.length})` }}
               </span>
             </div>
@@ -133,7 +134,7 @@
             <i class="fa-solid fa-ban text-lg text-rose-600 shrink-0"></i>
             <div>
               <p class="font-black text-rose-800 dark:text-rose-200">🔴 NGÀY ĐÃ KÍN TOÀN BỘ CA</p>
-              <p class="text-[11px] font-normal text-rose-600 dark:text-rose-300">Tất cả các ca trực ngày {{ formatDate(regForm.date) }} đều đã đạt số lượng tối đa. Vui lòng chọn ngày khác!</p>
+              <p class="text-[11px] font-normal text-rose-600 dark:text-rose-300">Các ca trực ngày {{ formatDate(regForm.date) }} đều đã đủ chỗ cho nhóm của bạn. Vui lòng chọn ngày khác!</p>
             </div>
           </div>
 
@@ -142,10 +143,10 @@
               Ca Trực Muốn Đăng Ký <span class="text-red-500">*</span>
             </label>
             <select v-model="regForm.shiftType" required
-                    :disabled="(currentUserRole !== 'admin' && shiftSettings?.isRegistrationOpen === false) || isRegDateFull || (currentUserRole !== 'admin' && regForm.date && regForm.date < todayDate)"
+                    :disabled="(currentUserRole !== 'admin' && shiftSettings?.isRegistrationOpen === false) || registrationMemberMessage || isRegDateFull || (currentUserRole !== 'admin' && regForm.date && regForm.date < todayDate)"
                     class="w-full border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-xs focus:ring-2 focus:ring-sky-500 focus:outline-none bg-white dark:bg-slate-900 dark:text-white font-medium disabled:opacity-50 disabled:cursor-not-allowed">
               <option v-for="st in dynamicShiftTypes" :key="st.id || st.name" :value="st.name || st.id" :disabled="isShiftFullOnDate(st.name || st.id, regForm.date)">
-                {{ st.name }} {{ st.time ? '(' + st.time + ')' : '' }} — {{ getShiftSlotLabel(st.name || st.id, regForm.date) }} {{ isShiftFullOnDate(st.name || st.id, regForm.date) ? '🔴 [FULL]' : '🟢 [Còn chỗ]' }}
+                {{ st.name }} {{ st.time ? '(' + st.time + ')' : '' }} — <template v-if="!registrationMemberMessage">{{ getShiftSlotLabel(st.name || st.id, regForm.date) }} {{ isShiftFullOnDate(st.name || st.id, regForm.date) ? '🔴 [FULL]' : '🟢 [Còn chỗ]' }}</template>
               </option>
             </select>
           </div>
@@ -161,9 +162,9 @@
           </div>
 
           <button type="submit"
-                  :disabled="(currentUserRole !== 'admin' && shiftSettings?.isRegistrationOpen === false) || isRegDateFull || (currentUserRole !== 'admin' && regForm.date && regForm.date < todayDate)"
+                  :disabled="(currentUserRole !== 'admin' && shiftSettings?.isRegistrationOpen === false) || registrationMemberMessage || isRegDateFull || (currentUserRole !== 'admin' && regForm.date && regForm.date < todayDate)"
                   class="w-full py-2.5 rounded-xl font-bold text-xs shadow-md transition flex items-center justify-center gap-2"
-                  :class="((currentUserRole !== 'admin' && shiftSettings?.isRegistrationOpen === false) || isRegDateFull || (currentUserRole !== 'admin' && regForm.date && regForm.date < todayDate)) ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'">
+                  :class="((currentUserRole !== 'admin' && shiftSettings?.isRegistrationOpen === false) || registrationMemberMessage || isRegDateFull || (currentUserRole !== 'admin' && regForm.date && regForm.date < todayDate)) ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'">
             <i class="fa-solid" :class="(currentUserRole !== 'admin' && shiftSettings?.isRegistrationOpen === false) ? 'fa-lock' : (isRegDateFull ? 'fa-ban' : 'fa-paper-plane')"></i>
             {{ (currentUserRole !== 'admin' && shiftSettings?.isRegistrationOpen === false) ? 'Cổng Đăng Ký Đang Tạm Đóng' : (isRegDateFull ? 'Ngày Đã Kín Ca (Full)' : 'Đăng Ký Lịch Trực') }}
           </button>
@@ -281,6 +282,7 @@ const props = defineProps([
   'isShiftFullOnDate',
   'isShiftTakenOnDate',
   'getTakenShiftsCountForDate',
+  'registrationMemberMessage',
   'isRegDateFull'
 ]);
 

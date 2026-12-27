@@ -682,7 +682,7 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
 
         try {
             const result = await registerActivityShiftSecurely({ activityId, date, shiftType, notes });
-            activityRegistrations.value.push(result.registration);
+            if (!activityRegistrations.value.some(row => row.id === result.registration.id)) activityRegistrations.value.push(result.registration);
             persistLocal();
             showToast(`Đăng ký thành công ca ${shiftType} ngày ${formatDate(date)}! 🎉`);
         } catch (error) {
@@ -916,10 +916,6 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
                 reason: String(leaveReason || '').trim(),
                 registrationIds
             });
-            const checkInIndex = activityCheckIns.value.findIndex(item => item.id === result.checkIn.id);
-            if (checkInIndex >= 0) activityCheckIns.value[checkInIndex] = { ...activityCheckIns.value[checkInIndex], ...result.checkIn };
-            else activityCheckIns.value.unshift(result.checkIn);
-            persistLocal();
             showToast('Đã gửi đơn xin nghỉ hoạt động thành công! 📝');
             return result;
         } catch (error) {
@@ -931,9 +927,8 @@ export function useActivities(membersRef, loggedInMemberIdRef, currentUserRoleRe
     const getUserCheckInRecord = (activityId) => {
         const memberId = loggedInMemberIdRef ? loggedInMemberIdRef.value : '';
         if (!memberId) return null;
-        return activityCheckIns.value.find(
-            c => c.activityId === activityId && c.memberId.toLowerCase() === memberId.toLowerCase()
-        ) || null;
+        const records = activityCheckIns.value.filter(c => c.activityId === activityId && c.memberId === memberId);
+        return records.find(c => c.status === 'present') || records[0] || null;
     };
 
     const getActivityStats = (activityId) => {

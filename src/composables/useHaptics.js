@@ -1,7 +1,7 @@
 export function useHaptics() {
     const vibrate = (pattern) => {
         try {
-            if (typeof navigator !== 'undefined' && navigator.vibrate) {
+            if (typeof navigator !== 'undefined' && navigator.vibrate && navigator.userActivation?.hasBeenActive !== false) {
                 navigator.vibrate(pattern);
             }
         } catch (e) {}

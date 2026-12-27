@@ -1,6 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
-import { collection, doc, runTransaction, serverTimestamp, Timestamp } from 'firebase/firestore';
-import { auth, db, functions } from '../firebase.js';
+import { collection, deleteDoc, doc, getDocs, query, runTransaction, setDoc, where, serverTimestamp, Timestamp } from 'firebase/firestore';
+import { auth, db } from '../firebase.js';
 import { buildMemberSnapshot } from '../domain/memberSchema.js';
 import {
     makeMemberDayCounterId,
@@ -12,17 +11,6 @@ import {
     resolveQuotaSnapshot
 } from '../domain/shiftQuota.js';
 import { resolveScheduleSnapshot } from '../domain/shiftAttendance.js';
-
-const call = (name) => httpsCallable(functions, name);
-
-// Các callable ngoài phạm vi mục 1-6 được giữ nguyên. Chúng không hoạt động trên Spark
-// cho tới khi được chuyển đổi riêng hoặc dự án nâng lên Blaze.
-const submitLeaveRequestCallable = call('submitLeaveRequest');
-const reviewLeaveRequestCallable = call('reviewLeaveRequest');
-const registerActivityShiftCallable = call('registerActivityShift');
-const deleteActivityRegistrationCallable = call('deleteActivityRegistration');
-const recordActivityCheckInCallable = call('recordActivityCheckIn');
-const submitActivityLeaveCallable = call('submitActivityLeave');
 
 const ACTIVE_REGISTRATION_STATUSES = new Set([
     'registered', 'leave_pending', 'completed', 'Đã đăng ký', 'Chờ duyệt', 'Đã hoàn thành'
@@ -299,6 +287,8 @@ export async function registerShiftSecurely(payload) {
         ]);
         if (registrationSnapshot.exists() && ACTIVE_REGISTRATION_STATUSES.has(registrationSnapshot.data().status || 'registered')) throw new Error('Thành viên đã đăng ký ca này.');
         if (legacyRegistrationSnapshot.exists() && ACTIVE_REGISTRATION_STATUSES.has(legacyRegistrationSnapshot.data().status || 'registered')) throw new Error('Thành viên đã đăng ký ca này trong dữ liệu cũ.');
+        const previous = registrationSnapshot.data();
+        if (previous && previous.status !== 'cancelled') throw new Error('Không thể đăng ký lại ca đã kết thúc hoặc đã duyệt nghỉ.');
         const instance = instanceSnapshot.data() || {};
         const counters = normalizeCounters(instance.counters);
         const effectiveQuota = instance.quotaSnapshot || quotaSnapshot;
@@ -337,7 +327,10 @@ export async function registerShiftSecurely(payload) {
             lastMutation: { type: 'register', registrationId, ownerUid: targetUid },
             updatedAt: serverTimestamp()
         }, { merge: true });
-        transaction.set(registrationRef, { ...result, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        transaction.set(registrationRef, {
+            ...result, createdAt: previous?.createdAt || serverTimestamp(), updatedAt: serverTimestamp(),
+            ...(previous ? { cancelledAt: previous.cancelledAt, cancelledByUid: previous.cancelledByUid, reRegisteredAt: serverTimestamp() } : {})
+        });
         transaction.set(counterRef, {
             id: dayCounterId,
             ownerUid: targetUid,
@@ -351,42 +344,46 @@ export async function registerShiftSecurely(payload) {
     return { ok: true, registration: result };
 }
 
+async function releaseRegistration(transaction, user, regId, finalStatus) {
+    const registrationRef = doc(db, 'registrations', regId);
+    const registrationSnapshot = await transaction.get(registrationRef);
+    if (!registrationSnapshot.exists()) throw new Error('Không tìm thấy đăng ký.');
+    const registration = registrationSnapshot.data();
+    if (!ACTIVE_REGISTRATION_STATUSES.has(registration.status || 'registered')) return;
+    const instanceRef = doc(db, 'shift_instances', registration.instanceId);
+    const counterRef = doc(db, 'member_day_counters', makeMemberDayCounterId(registration.ownerUid, registration.date));
+    const [instanceSnapshot, counterSnapshot] = await Promise.all([
+        transaction.get(instanceRef), transaction.get(counterRef)
+    ]);
+    const counters = normalizeCounters(instanceSnapshot.data()?.counters);
+    const group = normalizeQuotaGroup(registration.quotaGroup || registration.memberTypeSnapshot);
+    if (!group || counters[group] <= 0) throw new Error('Bộ đếm quota không hợp lệ.');
+    const activeShiftCount = nonNegativeInt(counterSnapshot.data()?.activeShiftCount);
+    transaction.update(registrationRef, {
+        status: finalStatus,
+        cancelledAt: serverTimestamp(),
+        cancelledByUid: user.uid,
+        updatedAt: serverTimestamp()
+    });
+    transaction.update(instanceRef, {
+        [`counters.${group}`]: counters[group] - 1,
+        lastMutation: { type: 'cancel', registrationId: regId, ownerUid: registration.ownerUid },
+        updatedAt: serverTimestamp()
+    });
+    transaction.set(counterRef, {
+        activeShiftCount: Math.max(0, activeShiftCount - 1),
+        lastRegistrationId: regId,
+        updatedAt: serverTimestamp()
+    }, { merge: true });
+}
+
 export async function cancelShiftRegistrationSecurely(registrationId, finalStatus = 'cancelled') {
     const user = requireFirebaseUser();
     const regId = cleanText(registrationId, 400);
     await runTransaction(db, async (transaction) => {
         const actor = await getActorAccess(transaction, user);
         requireAdmin(actor);
-        const registrationRef = doc(db, 'registrations', regId);
-        const registrationSnapshot = await transaction.get(registrationRef);
-        if (!registrationSnapshot.exists()) throw new Error('Không tìm thấy đăng ký.');
-        const registration = registrationSnapshot.data();
-        if (!ACTIVE_REGISTRATION_STATUSES.has(registration.status || 'registered')) return;
-        const instanceRef = doc(db, 'shift_instances', registration.instanceId);
-        const counterRef = doc(db, 'member_day_counters', makeMemberDayCounterId(registration.ownerUid, registration.date));
-        const [instanceSnapshot, counterSnapshot] = await Promise.all([
-            transaction.get(instanceRef), transaction.get(counterRef)
-        ]);
-        const counters = normalizeCounters(instanceSnapshot.data()?.counters);
-        const group = normalizeQuotaGroup(registration.quotaGroup || registration.memberTypeSnapshot);
-        if (!group || counters[group] <= 0) throw new Error('Bộ đếm quota không hợp lệ.');
-        const activeShiftCount = nonNegativeInt(counterSnapshot.data()?.activeShiftCount);
-        transaction.update(registrationRef, {
-            status: finalStatus,
-            cancelledAt: serverTimestamp(),
-            cancelledByUid: user.uid,
-            updatedAt: serverTimestamp()
-        });
-        transaction.update(instanceRef, {
-            [`counters.${group}`]: counters[group] - 1,
-            lastMutation: { type: 'cancel', registrationId: regId, ownerUid: registration.ownerUid },
-            updatedAt: serverTimestamp()
-        });
-        transaction.set(counterRef, {
-            activeShiftCount: Math.max(0, activeShiftCount - 1),
-            lastRegistrationId: regId,
-            updatedAt: serverTimestamp()
-        }, { merge: true });
+        await releaseRegistration(transaction, user, regId, finalStatus);
     });
     return { ok: true };
 }
@@ -450,12 +447,165 @@ export async function recordShiftCheckInSecurely(payload) {
     return { ok: true };
 }
 
-export const submitLeaveRequestSecurely = async (payload) => (await submitLeaveRequestCallable(payload)).data;
-export const reviewLeaveRequestSecurely = async (leaveRequestId, status) => (await reviewLeaveRequestCallable({ leaveRequestId, status })).data;
-export const registerActivityShiftSecurely = async (payload) => (await registerActivityShiftCallable(payload)).data;
-export const deleteActivityRegistrationSecurely = async (registrationId) => (await deleteActivityRegistrationCallable({ registrationId })).data;
-export const recordActivityCheckInSecurely = async (payload) => (await recordActivityCheckInCallable(payload)).data;
-export const submitActivityLeaveSecurely = async (payload) => (await submitActivityLeaveCallable(payload)).data;
+export async function submitLeaveRequestSecurely({ registrationId, isActivity, reason }) {
+    const user = requireFirebaseUser();
+    const message = String(reason || '').trim();
+    if (!message || message.length > 1000) throw new Error('Nhập lý do xin nghỉ từ 1 đến 1000 ký tự.');
+    const leaveRef = doc(collection(db, 'leave_requests'));
+    const registrationRef = doc(db, isActivity ? 'activity_registrations' : 'registrations', registrationId);
+    const leaveRequest = await runTransaction(db, async transaction => {
+        const actor = await getActorAccess(transaction, user);
+        const registration = (await transaction.get(registrationRef)).data();
+        if (!registration) throw new Error('Không tìm thấy đăng ký gốc.');
+        if (actor.role === 'member' && registration.memberId !== actor.memberId) throw new Error('Chỉ được xin nghỉ cho ca của mình.');
+        const leave = {
+            id: leaveRef.id, regId: registrationId, memberId: registration.memberId,
+            shiftDate: registration.date, shiftType: registration.shiftType,
+            isActivity, activityId: isActivity ? registration.activityId : null,
+            reason: message, status: 'Chờ duyệt'
+        };
+        transaction.set(leaveRef, { ...leave, createdAt: serverTimestamp() });
+        return { ...leave, createdAt: new Date().toISOString() };
+    });
+    return { ok: true, leaveRequest };
+}
+
+export async function reviewLeaveRequestSecurely(leaveId, status) {
+    const user = requireFirebaseUser();
+    if (!['Đã duyệt', 'Đã từ chối'].includes(status)) throw new Error('Trạng thái duyệt không hợp lệ.');
+    await runTransaction(db, async transaction => {
+        const actor = await getActorAccess(transaction, user);
+        requireAdmin(actor);
+        const ref = doc(db, 'leave_requests', leaveId);
+        const leave = (await transaction.get(ref)).data();
+        if (!leave || leave.status !== 'Chờ duyệt') throw new Error('Đơn không còn chờ duyệt.');
+        const review = { status, reviewedBy: actor.memberId, reviewedAt: serverTimestamp(), updatedAt: serverTimestamp() };
+        if (leave.isActivity) {
+            const checkId = encodeURIComponent(leave.activityId) + '__' + encodeURIComponent(leave.memberId);
+            const checkRef = doc(db, 'activity_checkins', checkId);
+            const check = (await transaction.get(checkRef)).data();
+            if (status === 'Đã duyệt') {
+                const ids = new Set(leave.selectedShiftIds?.length ? leave.selectedShiftIds : [leave.regId]);
+                const shifts = [];
+                for (const id of ids) {
+                    const reg = await transaction.get(doc(db, 'activity_registrations', id));
+                    if (!reg.exists() || reg.data().activityId !== leave.activityId || reg.data().memberId !== leave.memberId)
+                        throw new Error('Ca hoạt động không còn khớp với đơn xin nghỉ.');
+                    shifts.push({ id, date: reg.data().date, shiftType: reg.data().shiftType });
+                }
+                review.selectedShifts = shifts;
+                for (const id of ids) transaction.delete(doc(db, 'activity_registrations', id));
+                const recordId = 'leave__' + leaveId;
+                transaction.set(doc(db, 'activity_checkins', recordId), {
+                    id: recordId, leaveRequestId: leaveId, leaveShifts: shifts, leaveReason: leave.reason, timestamp: serverTimestamp(),
+                    activityId: leave.activityId, memberId: leave.memberId, status: 'leave',
+                    leaveApproved: true, reviewedBy: actor.memberId, reviewedAt: serverTimestamp()
+                }, { merge: true });
+            }
+            if (check?.status === 'leave' && !check.leaveApproved && check.leaveReason === leave.reason) {
+                transaction.delete(checkRef);
+            }
+        } else if (status === 'Đã duyệt') {
+            await releaseRegistration(transaction, user, leave.regId, 'leave_approved');
+        }
+        transaction.update(ref, review);
+    });
+    return { ok: true };
+}
+export async function registerActivityShiftSecurely({ activityId, date, shiftType, notes }) {
+    const user = requireFirebaseUser();
+    return runTransaction(db, async tx => {
+        const actor = await getActorAccess(tx, user);
+        const activity = (await tx.get(doc(db, 'activities', activityId))).data();
+        if (!activity) throw new Error('Không tìm thấy hoạt động.');
+        const start = activity.date || activity.startDate;
+        if (!start || date < start || date > (activity.endDate || start)) throw new Error('Ngày nằm ngoài thời gian hoạt động.');
+        const id = [activityId, date, encodeURIComponent(shiftType), actor.memberId].join('__');
+        const ref = doc(db, 'activity_registrations', id);
+        const legacyId = [encodeURIComponent(activityId), date, encodeURIComponent(shiftType), encodeURIComponent(actor.memberId)].join('__');
+        if ((await tx.get(ref)).exists() || (legacyId !== id && (await tx.get(doc(db, 'activity_registrations', legacyId))).exists()))
+            throw new Error('Bạn đã đăng ký ca này.');
+        const member = (await tx.get(doc(db, 'members', user.uid))).data();
+        if (!member || member.status !== 'active') throw new Error('Hồ sơ chưa hoạt động.');
+        const registration = {
+            id, activityId, ownerUid: user.uid, memberId: actor.memberId, memberName: member.name,
+            memberSnapshot: buildMemberSnapshot(member), date, shiftType, notes: cleanText(notes), status: 'registered'
+        };
+        tx.set(ref, { ...registration, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        return { registration: { ...registration, createdAt: new Date().toISOString() } };
+    });
+}
+
+export async function deleteActivityRegistrationSecurely(id) {
+    requireFirebaseUser();
+    await deleteDoc(doc(db, 'activity_registrations', id));
+}
+
+export async function recordActivityCheckInSecurely({ activityId, memberId, date, shiftType }) {
+    const user = requireFirebaseUser();
+    const actor = await runTransaction(db, tx => getActorAccess(tx, user));
+    const isAdmin = ['admin', 'superadmin'].includes(actor.role);
+    const target = isAdmin && memberId ? memberId : actor.memberId;
+    const day = isAdmin ? date : vietnamToday();
+    const regs = await getDocs(query(collection(db, 'activity_registrations'), where('activityId','==',activityId), where('memberId','==',target)));
+    const match = regs.docs.find(row => (!day || row.data().date === day) && (!shiftType || row.data().shiftType === shiftType));
+    if (!match) throw new Error('Không tìm thấy ca hoạt động đã đăng ký phù hợp để điểm danh.');
+    const id = activityId + '__' + target;
+    const ref = doc(db, 'activity_checkins', id);
+    return runTransaction(db, async tx => {
+        const registration = (await tx.get(match.ref)).data();
+        if (!registration || registration.activityId !== activityId || registration.memberId !== target) throw new Error('Ca đã thay đổi.');
+        if (!(await tx.get(doc(db, 'activities', activityId))).exists()) throw new Error('Hoạt động không còn tồn tại.');
+        const previous = (await tx.get(ref)).data();
+        const legacyId = encodeURIComponent(activityId) + '__' + encodeURIComponent(target);
+        const legacy = id === legacyId ? previous : (await tx.get(doc(db, 'activity_checkins', legacyId))).data();
+        if (previous?.status === 'present' || legacy?.status === 'present') throw new Error('Thành viên đã điểm danh.');
+        const checkIn = {
+            id, activityId, memberId: target, registrationId: match.id, memberName: registration.memberName || target,
+            memberSnapshot: registration.memberSnapshot || null, shiftType: registration.shiftType, shiftDate: registration.date,
+            status: 'present', adminCheckedIn: isAdmin, checkedBy: actor.memberId, method: isAdmin ? 'admin_manual' : 'self_web'
+        };
+        tx.set(ref, { ...checkIn, timestamp: serverTimestamp(), updatedAt: serverTimestamp() });
+        return { checkIn: { ...checkIn, timestamp: new Date().toISOString() } };
+    });
+}
+
+// Validate selections in groups of five to stay within Firestore's per-write rule read limit.
+// Only the final transaction publishes a request. It re-reads every selected registration.
+export async function submitActivityLeaveSecurely({ activityId, reason, registrationIds }) {
+    const user = requireFirebaseUser();
+    const message = String(reason || '').trim();
+    const ids = [...new Set(registrationIds)];
+    if (!ids.length || ids.length > 20 || !message || message.length > 1000) throw new Error('Chọn từ 1 đến 20 ca và nhập lý do từ 1 đến 1000 ký tự.');
+    const leaveRef = doc(collection(db, 'leave_requests'));
+    const actor = await runTransaction(db, tx => getActorAccess(tx, user));
+    const chunks = [];
+    try {
+        for (let index = 0; index < ids.length; index += 5) {
+            const ref = doc(leaveRef, 'selections', String(index / 5));
+            await setDoc(ref, { activityId, memberId: actor.memberId, ownerUid: user.uid, ids: ids.slice(index,index + 5) });
+            chunks.push(ref);
+        }
+        return await runTransaction(db, async tx => {
+            const selected = [];
+            for (const id of ids) {
+                const reg = (await tx.get(doc(db, 'activity_registrations', id))).data();
+                if (!reg || reg.activityId !== activityId || reg.memberId !== actor.memberId) throw new Error('Ca đã thay đổi hoặc không thuộc thành viên.');
+                selected.push({ id, date: reg.date, shiftType: reg.shiftType });
+            }
+            const leave = {
+                id: leaveRef.id, regId: ids[0], memberId: actor.memberId, activityId, isActivity: true,
+                reason: message, shiftDate: selected[0].date, shiftType: selected[0].shiftType,
+                selectedShiftIds: ids, status: 'Chờ duyệt'
+            };
+            tx.set(leaveRef, { ...leave, createdAt: serverTimestamp() });
+            return { leaveRequest: { ...leave, createdAt: new Date().toISOString() } };
+        });
+    } catch (error) {
+        await Promise.allSettled(chunks.map(ref => deleteDoc(ref)));
+        throw error;
+    }
+}
 
 export async function deleteMemberAccountSecurely() {
     throw new Error('Spark không thể xóa Firebase Auth user từ trình duyệt. Hãy dùng Firebase Console.');

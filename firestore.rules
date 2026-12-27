@@ -14,6 +14,12 @@ service cloud.firestore {
       return /databases/$(database)/documents/members/$(uid);
     }
 
+    function vietnamDate() {
+      let local = request.time + duration.value(7, 'h');
+      return string(local.year()) + '-' + (local.month() < 10 ? '0' : '') + string(local.month())
+        + '-' + (local.day() < 10 ? '0' : '') + string(local.day());
+    }
+
     function access() {
       return signedIn() && exists(accessPath(request.auth.uid))
         ? get(accessPath(request.auth.uid)).data
@@ -175,7 +181,7 @@ service cloud.firestore {
         && !exists(/databases/$(database)/documents/registrations/$(data.instanceId + '__' + data.memberId))
         && data.status == 'registered'
         && data.quotaGroup in ['official', 'collaborator']
-        && data.createdAt == request.time
+        && (resource == null ? data.createdAt == request.time : data.createdAt == resource.data.createdAt)
         && data.updatedAt == request.time
         && targetMemberIsValid(data)
         && instance.lastMutation.type == 'register'
@@ -185,6 +191,16 @@ service cloud.firestore {
         && counter.ownerUid == data.ownerUid
         && (data.quotaSnapshot.maxPerDay == 0
           || counter.activeShiftCount <= data.quotaSnapshot.maxPerDay);
+    }
+
+    function restoredCounters(data) {
+      let reg = data.instanceId;
+      let day = data.ownerUid + '__' + data.date;
+      let before = get(/databases/$(database)/documents/shift_instances/$(reg)).data;
+      let after = instanceAfter(reg).data;
+      return data.quotaSnapshot == after.quotaSnapshot
+        && oneCounterIncreased(after.counters, before.counters, data.quotaGroup)
+        && dayCounterAfter(day).data.activeShiftCount == get(/databases/$(database)/documents/member_day_counters/$(day)).data.activeShiftCount + 1;
     }
 
     function validRegistrationCheckIn(id) {
@@ -333,7 +349,18 @@ service cloud.firestore {
       allow get: if accountReady() && resource == null
         && (registrationIdFor(id, request.auth.uid) || registrationIdFor(id, access().memberId));
       allow create: if validRegistrationCreate(id);
-      allow update: if validRegistrationCheckIn(id) || validRegistrationCancel(id);
+      allow update: if (resource.data.status == 'cancelled'
+          && request.resource.data.reRegisteredAt == request.time
+          && request.resource.data.cancelledAt == resource.data.cancelledAt
+          && request.resource.data.cancelledByUid == resource.data.cancelledByUid
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.instanceId == resource.data.instanceId
+          && request.resource.data.shiftType == resource.data.shiftType
+          && request.resource.data.date == resource.data.date
+          && (isAdmin() || (settingsData().get('isRegistrationOpen', true)
+            && resource.data.date >= vietnamDate()))
+          && restoredCounters(request.resource.data) && validRegistrationCreate(id))
+        || validRegistrationCheckIn(id) || validRegistrationCancel(id);
       allow delete: if false;
     }
 
@@ -456,8 +483,64 @@ service cloud.firestore {
     }
 
     match /leave_requests/{id} {
+      // Each immutable selection document proves ownership of at most five registrations.
+      match /selections/{part} {
+        function ownedShift(data, index) {
+          let reg = get(/databases/$(database)/documents/activity_registrations/$(data.ids[index])).data;
+          return data.ids[index] is string && data.ids[index].matches('[^/]+')
+            && reg.activityId == data.activityId && reg.memberId == data.memberId
+            && reg.get('ownerUid', request.auth.uid) == request.auth.uid;
+        }
+        allow create: if accountReady() && part in ['0','1','2','3']
+          && !exists(/databases/$(database)/documents/leave_requests/$(id))
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.memberId == access().memberId
+          && request.resource.data.ids is list && request.resource.data.ids.size() in [1,2,3,4,5]
+          && ownedShift(request.resource.data,0)
+          && (request.resource.data.ids.size() < 2 || ownedShift(request.resource.data,1))
+          && (request.resource.data.ids.size() < 3 || ownedShift(request.resource.data,2))
+          && (request.resource.data.ids.size() < 4 || ownedShift(request.resource.data,3))
+          && (request.resource.data.ids.size() < 5 || ownedShift(request.resource.data,4));
+        allow delete: if accountReady() && resource.data.ownerUid == request.auth.uid
+          && !exists(/databases/$(database)/documents/leave_requests/$(id));
+      }
+      function validPart(data, part, start, end) {
+        let chunk = get(/databases/$(database)/documents/leave_requests/$(id)/selections/$(part)).data;
+        return chunk.ownerUid == request.auth.uid && chunk.memberId == data.memberId
+          && chunk.activityId == data.activityId && chunk.ids == data.selectedShiftIds[start:end];
+      }
+      function validSelection(data) {
+        let n = data.selectedShiftIds.size();
+        return data.isActivity && data.selectedShiftIds is list && n >= 1 && n <= 20
+          && data.regId == data.selectedShiftIds[0] && data.selectedShiftIds.toSet().size() == n
+          && validPart(data,'0',0,n < 5 ? n : 5)
+          && (n <= 5 || validPart(data,'1',5,n < 10 ? n : 10))
+          && (n <= 10 || validPart(data,'2',10,n < 15 ? n : 15))
+          && (n <= 15 || validPart(data,'3',15,n));
+      }
+      function matchesRegistration(data, source) {
+        let reg = get(/databases/$(database)/documents/$(source)/$(data.regId)).data;
+        return reg.memberId == data.memberId
+          && (isAdmin() || (reg.get('ownerUid', request.auth.uid) == request.auth.uid && data.memberId == access().memberId))
+          && reg.date == data.shiftDate && reg.shiftType == data.shiftType
+          && activeRegistrationStatus(reg.get('status', 'registered'))
+          && (data.isActivity ? reg.activityId == data.activityId : data.activityId == null);
+      }
       allow read: if isAdmin() || owns(resource.data);
-      allow write: if false;
+      allow create: if accountReady()
+        && request.resource.data.keys().hasOnly(['id','regId','memberId','shiftDate','shiftType','isActivity','activityId','reason','status','createdAt','selectedShiftIds'])
+        && (!('selectedShiftIds' in request.resource.data) || validSelection(request.resource.data))
+        && request.resource.data.id == id
+        && request.resource.data.regId is string && request.resource.data.regId.matches('[^/]+')
+        && request.resource.data.isActivity is bool
+        && request.resource.data.reason is string && request.resource.data.reason.size() > 0 && request.resource.data.reason.size() <= 1000
+        && request.resource.data.createdAt == request.time && request.resource.data.status == 'Chờ duyệt'
+        && matchesRegistration(request.resource.data, request.resource.data.isActivity ? 'activity_registrations' : 'registrations');
+      allow update: if isAdmin() && resource.data.status == 'Chờ duyệt'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','reviewedBy','reviewedAt','updatedAt','selectedShifts'])
+        && request.resource.data.status in ['Đã duyệt','Đã từ chối']
+        && request.resource.data.reviewedBy == access().memberId
+        && request.resource.data.reviewedAt == request.time && request.resource.data.updatedAt == request.time;
     }
 
     match /activities/{id} {
@@ -467,13 +550,44 @@ service cloud.firestore {
 
     match /activity_registrations/{id} {
       allow read: if accountReady();
-      allow write: if isAdmin();
+      function validActivityRegistration(d) {
+        let activity = get(/databases/$(database)/documents/activities/$(d.activityId)).data;
+        let start = activity.get('date', activity.get('startDate',''));
+        let profile = get(memberPath(request.auth.uid)).data;
+        return d.ownerUid == request.auth.uid && d.memberId == access().memberId && profile.status == 'active'
+          && d.memberSnapshot.memberId == d.memberId && d.memberSnapshot.memberType == profile.memberType
+          && d.memberName == profile.name && d.memberSnapshot.displayName == profile.name
+          && d.status == 'registered' && d.notes is string && d.notes.size() <= 500
+          && d.shiftType in ['Ca 1','Ca 2','Ca 3','Ca 4']
+          && d.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}') && start != '' && d.date >= start
+          && d.date <= activity.get('endDate', start)
+          && d.id == id && id == d.activityId + '__' + d.date + '__' + d.shiftType.replace(' ', '%20') + '__' + d.memberId
+          && d.createdAt == request.time && d.updatedAt == request.time;
+      }
+      allow create: if accountReady() && validActivityRegistration(request.resource.data);
+      allow update: if isAdmin();
+      allow delete: if isAdmin() || (accountReady() && resource.data.memberId == access().memberId
+        && resource.data.get('ownerUid',request.auth.uid) == request.auth.uid);
     }
 
     match /activity_checkins/{id} {
+      function validCheckIn(d) {
+        let reg = get(/databases/$(database)/documents/activity_registrations/$(d.registrationId)).data;
+        return d.status == 'present' && id == d.activityId + '__' + d.memberId && d.id == id
+          && reg.activityId == d.activityId && reg.memberId == d.memberId
+          && exists(/databases/$(database)/documents/activities/$(d.activityId))
+          && reg.date == d.shiftDate && reg.shiftType == d.shiftType
+          && d.memberSnapshot == reg.get('memberSnapshot',null) && d.memberName == reg.get('memberName', d.memberId)
+          && d.checkedBy == access().memberId && d.timestamp == request.time && d.updatedAt == request.time
+          && (isAdmin() || (d.memberId == access().memberId && d.adminCheckedIn == false && d.method == 'self_web'
+            && reg.get('ownerUid',request.auth.uid) == request.auth.uid && d.shiftDate == vietnamDate()));
+      }
       allow read: if isAdmin() || owns(resource.data);
-      allow create: if isAdmin() || owns(request.resource.data);
-      allow update, delete: if isAdmin();
+      allow get: if accountReady() && resource == null && registrationIdFor(id, access().memberId);
+      allow create: if isAdmin() || (accountReady() && validCheckIn(request.resource.data));
+      allow update: if isAdmin() || (accountReady() && resource.data.status == 'leave'
+        && validCheckIn(request.resource.data));
+      allow delete: if isAdmin();
     }
 
     match /app_config/shift_settings {

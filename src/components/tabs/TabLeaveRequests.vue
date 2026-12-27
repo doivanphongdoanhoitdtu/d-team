@@ -99,8 +99,8 @@
                     :class="leaveStatusFilter === 'Chờ duyệt' ? 'bg-amber-500 text-slate-950 font-black' : 'bg-amber-50 text-amber-800 hover:bg-amber-100'">⏳ Chờ Duyệt</button>
             <button @click="$emit('update:leaveStatusFilter', 'Đã duyệt')" class="px-3 py-1.5 rounded-xl transition cursor-pointer shrink-0"
                     :class="leaveStatusFilter === 'Đã duyệt' ? 'bg-emerald-600 text-white font-black' : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'">✅ Đã Duyệt</button>
-            <button @click="$emit('update:leaveStatusFilter', 'Từ chối')" class="px-3 py-1.5 rounded-xl transition cursor-pointer shrink-0"
-                    :class="leaveStatusFilter === 'Từ chối' ? 'bg-rose-600 text-white font-black' : 'bg-rose-50 text-rose-800 hover:bg-rose-100'">✕ Từ Chối</button>
+            <button @click="$emit('update:leaveStatusFilter', 'Đã từ chối')" class="px-3 py-1.5 rounded-xl transition cursor-pointer shrink-0"
+                    :class="leaveStatusFilter === 'Đã từ chối' ? 'bg-rose-600 text-white font-black' : 'bg-rose-50 text-rose-800 hover:bg-rose-100'">✕ Từ Chối</button>
           </div>
 
           <div class="relative w-full sm:w-64">
@@ -130,15 +130,20 @@
                   </span>
                 </h4>
                 <p class="text-xs text-slate-500 font-medium mt-0.5">
-                  🏛️ {{ l.department || getMemberDept(l.memberId) }} • <span v-if="l.isActivity" class="font-bold text-sky-700">🎯 Nghỉ:</span><span v-else>🗓️ Nghỉ ca:</span> <b class="text-slate-700">{{ l.shiftType }} (Ngày {{ formatDate(l.shiftDate) }})</b>
+                  🏛️ {{ l.department || getMemberDept(l.memberId) }} • <span v-if="l.isActivity" class="font-bold text-sky-700">🎯 Nghỉ:</span><span v-else>🗓️ Nghỉ ca:</span> <b class="text-slate-700">{{ l.shiftType }} (Ngày {{ formatDate(l.shiftDate) }})</b> <span v-if="l.selectedShiftIds?.length > 1">({{ l.selectedShiftIds.length }} ca)</span>
                 </p>
+                <ul v-if="l.selectedShiftIds?.length > 1" class="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                  <li v-for="shift in selectedActivityShifts(l)" :key="shift.id">
+                    {{ shift.date ? formatDate(shift.date) + ' · ' : '' }}{{ shift.shiftType || shift.id }}
+                  </li>
+                </ul>
               </div>
 
               <span class="px-2.5 py-1 rounded-xl text-xs font-black border shadow-2xs shrink-0"
                     :class="{
                       'bg-amber-100 text-amber-800 border-amber-300': l.status === 'Chờ duyệt',
                       'bg-emerald-100 text-emerald-800 border-emerald-300': l.status === 'Đã duyệt',
-                      'bg-rose-100 text-rose-800 border-rose-300': l.status === 'Từ chối'
+                      'bg-rose-100 text-rose-800 border-rose-300': l.status === 'Đã từ chối'
                     }">
                 <span>{{ getLeaveStatusBadgeText(l.status) }}</span>
               </span>
@@ -152,7 +157,7 @@
               <span>⏰ Nộp lúc: {{ formatCreatedAt(l.createdAt) }}</span>
               <div v-if="currentUserRole === 'admin' && l.status === 'Chờ duyệt'" class="flex items-center gap-1.5">
                 <button @click="$emit('update-leave-status', l, 'Đã duyệt')" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs shadow-2xs transition cursor-pointer">✓ Duyệt Đơn</button>
-                <button @click="$emit('update-leave-status', l, 'Từ chối')" class="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold text-xs shadow-2xs transition cursor-pointer">✕ Từ Chối</button>
+                <button @click="$emit('update-leave-status', l, 'Đã từ chối')" class="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold text-xs shadow-2xs transition cursor-pointer">✕ Từ Chối</button>
               </div>
             </div>
           </div>
@@ -174,6 +179,7 @@ const props = defineProps([
   'members',
   'currentUserRole',
   'availableRegisteredShifts',
+  'activityRegistrations',
   'leaveListTitle',
   'pendingLeaveCount',
   'leaveStatusFilter',
@@ -206,6 +212,12 @@ const filteredAdminMembers = computed(() => {
     return name.includes(q) || id.includes(q) || dept.includes(q);
   });
 });
+
+const selectedActivityShifts = leave => leave.selectedShiftIds.map(id =>
+  leave.selectedShifts?.find(shift => shift.id === id)
+  || props.activityRegistrations?.find(shift => shift.id === id)
+  || { id }
+);
 
 const displayedLeaveRequests = computed(() => {
   const list = props.filteredLeaveRequests || [];

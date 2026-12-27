@@ -92,7 +92,7 @@
                                 :loggedInMemberId="loggedInMemberId"
                                 :activeMemberName="getMemberName(loggedInMemberId)"
                                 :activityRegistrations="activityRegistrations"
-                                :getUserCheckInRecord="getUserCheckInRecord"
+                                :getUserCheckInRecord="activityParticipation"
                                 :getActivityDates="getActivityDates"
                                 :formatDate="formatDate"
                                 @check-in="handleUserActivityCheckIn"
@@ -136,7 +136,7 @@
                             :isShiftFullOnDate="isShiftFullOnDate"
                             :isShiftTakenOnDate="isShiftTakenOnDate"
                             :getTakenShiftsCountForDate="getTakenShiftsCountForDate"
-                            :isRegDateFull="isRegDateFull"
+                            :isRegDateFull="isRegDateFull" :registrationMemberMessage="registrationMemberMessage"
                             @save-registration="saveRegistration"
                             @delete-registration="confirmDeleteRegistration"
                             @open-shift-settings="openShiftSettingsModal"
@@ -167,6 +167,7 @@
                             :members="members"
                             :currentUserRole="currentUserRole"
                             :availableRegisteredShifts="availableRegisteredShifts"
+                            :activityRegistrations="activityRegistrations"
                             :leaveListTitle="leaveListTitle"
                             :pendingLeaveCount="pendingLeaveCount"
                             v-model:leaveStatusFilter="leaveStatusFilter"
@@ -179,7 +180,7 @@
                             @save-leave-request="saveLeaveRequest"
                             @member-change="onLeaveMemberChange"
                             @reg-select="onLeaveRegSelect"
-                            @update-leave-status="handleUpdateLeaveStatus" />
+                            @update-leave-status="updateLeaveStatus" />
 
           <!-- Tab 4: Thống kê Dashboard & Biểu đồ -->
           <TabDashboard v-show="currentTab === 'dashboard'"
@@ -379,7 +380,7 @@ const { toast, showToast } = useToast();
 const { isDarkMode, applyTheme, toggleTheme } = useTheme();
 const { impactLight, notificationWarning } = useHaptics();
 const { isOnline, isCheckingNetwork, initNetworkListener, checkNetworkStatus } = useNetwork();
-const { initPushNotifications, syncAllUpcomingShiftReminders } = useNotifications();
+const { checkPermissionState, syncAllUpcomingShiftReminders } = useNotifications();
 const { animateTabEnter } = useAnime();
 
 // Composables wiring
@@ -419,14 +420,21 @@ const {
   selectedMonth, selectedWeek, todayDate,
   activeMember, getMemberName, getMemberDept, formatDate, getInitials,
   getWeekNumFromDate, getWeekNameFromDate, shiftForm, resetShiftForm, saveShift,
-  regForm, saveRegistration, getShiftRegisteredCount, getShiftQuotaState, isShiftFullOnDate, isShiftTakenOnDate, getTakenShiftsCountForDate, isRegDateFull,
+  regForm, saveRegistration, getShiftRegisteredCount, getShiftQuotaState, isShiftFullOnDate, isShiftTakenOnDate, getTakenShiftsCountForDate, isRegDateFull, registrationMemberMessage, shiftInstances,
   leaveForm, availableRegisteredShifts, onLeaveMemberChange, onLeaveRegSelect,
   saveLeaveRequest, leaveStatusFilter, filteredLeaveRequests, pendingLeaveCount,
   updateLeaveStatus, historyFilter, searchedShifts, filteredRegistrations, confirmDeleteRegistration,
   exportShiftScheduleMatrixExcel
 } = shiftsModule;
 
-const cloudModule = useCloud(members, shifts, registrations, leaveRequests, activities, activityCheckIns, semesters, departments, shiftSettings, activityRegistrations, currentUserRole, loggedInMemberId);
+const activityParticipation = activityId => {
+  const check = getUserCheckInRecord(activityId);
+  if (check) return check;
+  return leaveRequests.value.some(item => item.activityId === activityId && item.memberId === loggedInMemberId.value && item.status === 'Chờ duyệt')
+    ? { status: 'leave' } : null;
+};
+
+const cloudModule = useCloud(members, shifts, registrations, leaveRequests, activities, activityCheckIns, semesters, departments, shiftSettings, activityRegistrations, currentUserRole, loggedInMemberId, shiftInstances);
 const {
   isCloudConnected, hasFirebaseConfig, showConfigModal, configInput, cloudStatusText,
   openConfigModal, resetConfigToDefault, saveFirebaseConfig, initCloudRealtime, stopCloudRealtime, fetchArchiveMonthShifts
@@ -533,75 +541,12 @@ const handleConfirmLeaveActivity = async (payload) => {
   }
 };
 
-const handleUpdateLeaveStatus = async (l, newStatus) => {
-  await updateLeaveStatus(l, newStatus);
-  if (l.isActivity || l.activityId) {
-    const normalizedStatus = newStatus === 'Đồng ý' ? 'Đã duyệt' : newStatus;
-    const checkIn = activityCheckIns.value.find(item =>
-      item.activityId === l.activityId && String(item.memberId).toUpperCase() === String(l.memberId).toUpperCase()
-    );
-    if (normalizedStatus === 'Đã duyệt') {
-      if (checkIn) Object.assign(checkIn, { status: 'leave', leaveApproved: true });
-      if (Array.isArray(l.selectedShiftIds)) {
-        activityRegistrations.value = activityRegistrations.value.filter(item => !l.selectedShiftIds.includes(item.id));
-      }
-    } else if (normalizedStatus === 'Đã từ chối' && checkIn) {
-      activityCheckIns.value = activityCheckIns.value.filter(item => item.id !== checkIn.id);
-    }
-    return;
-    const actId = l.activityId;
-    const mId = String(l.memberId).trim().toUpperCase();
-    const chk = activityCheckIns.value.find(
-      c => c.activityId === actId && String(c.memberId).trim().toUpperCase() === mId
-    );
-    if (chk) {
-      if (newStatus === 'Đã duyệt') {
-        chk.status = 'leave';
-        chk.leaveApproved = true;
-        if (window.FirebaseSDK && window.firebaseDb) {
-          try {
-            const { doc, setDoc } = window.FirebaseSDK;
-            await setDoc(doc(window.firebaseDb, 'activity_checkins', chk.id), chk, { merge: true });
-          } catch (e) {}
-        }
-
-        // Also delete approved leave shifts from activityRegistrations
-        if (l.selectedShiftIds && Array.isArray(l.selectedShiftIds) && l.selectedShiftIds.length > 0) {
-          activityRegistrations.value = activityRegistrations.value.filter(
-            r => !l.selectedShiftIds.includes(r.id)
-          );
-          try { localStorage.setItem('local_activity_registrations', JSON.stringify(activityRegistrations.value)); } catch (e) {}
-          if (window.FirebaseSDK && window.firebaseDb) {
-            try {
-              const { doc, deleteDoc } = window.FirebaseSDK;
-              for (const rId of l.selectedShiftIds) {
-                deleteDoc(doc(window.firebaseDb, 'activity_registrations', rId)).catch(() => {});
-              }
-            } catch (e) {}
-          }
-        }
-      } else if (newStatus === 'Từ chối') {
-        activityCheckIns.value = activityCheckIns.value.filter(c => c.id !== chk.id);
-        if (window.FirebaseSDK && window.firebaseDb) {
-          try {
-            const { doc, deleteDoc } = window.FirebaseSDK;
-            await deleteDoc(doc(window.firebaseDb, 'activity_checkins', chk.id));
-          } catch (e) {}
-        }
-      }
-      try {
-        localStorage.setItem('local_activity_checkins', JSON.stringify(activityCheckIns.value));
-      } catch (e) {}
-    }
-  }
-};
-
 // Sync any existing activity leave check-ins (activityCheckIns status === 'leave') into leaveRequests for Admin
 watch(
   () => [activityCheckIns.value, activities.value],
   () => {
     if (!activityCheckIns.value || !Array.isArray(activityCheckIns.value)) return;
-    const leaveCheckIns = activityCheckIns.value.filter(c => c.status === 'leave');
+    const leaveCheckIns = activityCheckIns.value.filter(c => c.status === 'leave' && !c.leaveRequestId);
     let hasNew = false;
     leaveCheckIns.forEach(chk => {
       const act = activities.value.find(a => a.id === chk.activityId);
@@ -859,10 +804,6 @@ const exportToExcel = async ({ rows = [], dataSource = 'shifts' } = {}) => {
   await exportExcelFile(workbook, `${sourceName}_${selectedMonth.value}.xlsx`, showToast);
 };
 
-// Notifications setup
-const setupNotifications = async () => {
-  await initPushNotifications();
-};
 
 watch(
   () => [isLoggedIn.value, loggedInMemberId.value, searchedShifts.value],
@@ -904,7 +845,7 @@ watch([isLoggedIn, currentUserRole], ([authenticated, role], [wasAuthenticated, 
 
 onMounted(() => {
   applyTheme();
-  setupNotifications();
+  checkPermissionState();
 
   const tryConnectCloud = () => {
     if (isLoggedIn.value && window.FirebaseSDK && window.firebaseDb) {

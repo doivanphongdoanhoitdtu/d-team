@@ -5,6 +5,7 @@ import { loadActiveSessionProfile } from '../src/services/sessionProfile.js';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -152,6 +153,29 @@ beforeEach(async () => {
 });
 
 after(async () => environment.cleanup());
+
+test('leave submission binds the current member and shift, review is admin-only and final', async () => {
+  const member = environment.authenticatedContext('member-uid').firestore();
+  const other = environment.authenticatedContext('other-uid').firestore();
+  const admin = environment.authenticatedContext('admin-uid').firestore();
+  await environment.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), 'registrations', MEMBER_REG_ID), registrationData());
+  });
+  const leave = {
+    id: 'leave-1', regId: MEMBER_REG_ID, memberId: 'M001', shiftDate: '2026-12-09',
+    shiftType: 'Ca 1', isActivity: false, activityId: null, reason: 'Bận học',
+    status: 'Chờ duyệt', createdAt: serverTimestamp()
+  };
+  const ref = db => doc(db, 'leave_requests', leave.id);
+  await assertFails(setDoc(ref(other), { ...leave, memberId: 'M002' }));
+  await assertFails(setDoc(ref(member), { ...leave, shiftType: 'Ca 2' }));
+  await assertFails(setDoc(ref(member), { ...leave, status: 'Đã duyệt' }));
+  await assertSucceeds(setDoc(ref(member), leave));
+  const review = { status: 'Đã từ chối', reviewedBy: 'A001', reviewedAt: serverTimestamp(), updatedAt: serverTimestamp() };
+  await assertFails(updateDoc(ref(member), review));
+  await assertSucceeds(updateDoc(ref(admin), review));
+  await assertFails(updateDoc(ref(admin), { ...review, status: 'Đã duyệt' }));
+});
 
 test('anonymous users cannot read profiles', async () => {
   const db = environment.unauthenticatedContext().firestore();
@@ -518,4 +542,132 @@ test('audit logs are create-only and tied to the authenticated admin', async () 
     action: 'quota_override', actorUid: 'admin-uid', createdAt: serverTimestamp()
   }));
   await assertFails(updateDoc(doc(adminDb, 'audit_logs', 'entry'), { action: 'forged' }));
+});
+
+
+test('two simultaneous attempts restore a cancelled registration and increment capacity exactly once', async () => {
+  const db = environment.authenticatedContext('member-uid').firestore();
+  const date = '2099-05-04';
+  const instanceId = date + '__Ca%201';
+  const id = instanceId + '__member-uid';
+  const day = 'member-uid__' + date;
+  const previous = { ...registrationData(), id, date, instanceId, status: 'cancelled',
+    cancelledAt: Timestamp.now(), cancelledByUid: 'admin-uid', createdAt: Timestamp.now() };
+  await environment.withSecurityRulesDisabled(async ctx => {
+    const admin = ctx.firestore();
+    await setDoc(doc(admin,'registrations',id),previous);
+    await setDoc(doc(admin,'shift_instances',instanceId), {
+      id: instanceId, date, shiftId: 'Ca 1', quotaSnapshot, scheduleSnapshot: previous.scheduleSnapshot,
+      counters: { official: 0, collaborator: 0, unclassified: 0 },
+      lastMutation: { type: 'cancel', registrationId: id, ownerUid: 'member-uid' }
+    });
+    await setDoc(doc(admin,'member_day_counters',day), { id: day, ownerUid: 'member-uid', memberId: 'M001', date, activeShiftCount: 0, lastRegistrationId: id });
+  });
+  const restore = () => runTransaction(db, async tx => {
+    const ref = doc(db,'registrations',id);
+    const reg = (await tx.get(ref)).data();
+    if (reg.status !== 'cancelled') throw new Error('Already registered');
+    tx.update(ref,{status:'registered', reRegisteredAt:serverTimestamp(), updatedAt:serverTimestamp()});
+    tx.update(doc(db,'member_day_counters',day),{activeShiftCount:1});
+    tx.update(doc(db,'shift_instances',instanceId),{'counters.official':1, lastMutation:{type:'register', registrationId:id, ownerUid:'member-uid'}});
+  });
+  await environment.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(),'shift_instances',instanceId),{'counters.official':1}));
+  await assertFails(restore());
+  await environment.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(),'shift_instances',instanceId),{'counters.official':0}));
+  const attempts = await Promise.allSettled([restore(), restore()]);
+  assert.equal(attempts.filter(item => item.status === 'fulfilled').length, 1, attempts.map(item => item.reason?.message).join('; '));
+  assert.equal((await getDoc(doc(db,'member_day_counters',day))).data().activeShiftCount,1);
+  assert.equal((await getDoc(doc(db,'shift_instances',instanceId))).data().counters.official,1);
+});
+
+test('activity registration, attendance and cancellation enforce ownership and prevent duplicates', async () => {
+  const db = environment.authenticatedContext('member-uid').firestore();
+  const other = environment.authenticatedContext('other-uid').firestore();
+  const date = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Ho_Chi_Minh',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const id = 'act1__' + date + '__Ca%201__M001';
+  const docRef = doc(db,'activity_registrations',id);
+  const memberSnapshot = registrationData().memberSnapshot;
+  const data = {id, ownerUid:'member-uid', memberId:'M001', activityId:'act1', shiftType:'Ca 1', date,
+    memberSnapshot, memberName:'M001', status:'registered',notes:'',createdAt:serverTimestamp(),updatedAt:serverTimestamp()};
+  await environment.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(),'activities','act1'),{date}));
+  await assertFails(setDoc(doc(other,'activity_registrations',id),data));
+  await assertSucceeds(setDoc(docRef,data));
+  await assertFails(setDoc(docRef,data));
+  const check = {id:'act1__M001',activityId:'act1',memberId:'M001',registrationId:id, memberName:'M001', memberSnapshot,
+    status:'present',shiftType:'Ca 1',shiftDate:date,method:'self_web',adminCheckedIn:false,checkedBy:'M001',timestamp:serverTimestamp(),updatedAt:serverTimestamp()};
+  await assertFails(setDoc(doc(other,'activity_checkins',check.id),check));
+  await assertFails(setDoc(doc(db,'activity_checkins',check.id),{...check,registrationId:'missing'}));
+  await assertSucceeds(setDoc(doc(db,'activity_checkins',check.id),check));
+  await assertFails(setDoc(doc(db,'activity_checkins',check.id),check));
+  await assertFails(deleteDoc(doc(other,'activity_registrations',id)));
+  await assertSucceeds(deleteDoc(docRef));
+});
+
+test('multi-shift leave validates all twenty owned shifts and rejects mixed selections', async () => {
+  const db = environment.authenticatedContext('member-uid').firestore();
+  const ids = Array.from({length:20},(_,i) => 'reg' + i);
+  await environment.withSecurityRulesDisabled(async ctx => {
+    const batch = writeBatch(ctx.firestore());
+    for (const id of [...ids,'other']) batch.set(doc(ctx.firestore(),'activity_registrations',id), {
+      memberId:id === 'other' ? 'M002':'M001', activityId:'act', date:'2099-05-04',shiftType:'Ca 1'
+    });
+    await batch.commit();
+  });
+  const ref = doc(db,'leave_requests','group');
+  const selection = {memberId:'M001',ownerUid:'member-uid',activityId:'act'};
+  await assertFails(setDoc(doc(ref,'selections','0'),{...selection,ids:[ids[0],'other']}));
+  for (let i=0;i<4;i++) await assertSucceeds(setDoc(doc(ref,'selections',String(i)),{...selection,ids:ids.slice(i*5,i*5+5)}));
+  const leave = {id:'group',regId:ids[0],memberId:'M001',shiftDate:'2099-05-04',shiftType:'Ca 1',isActivity:true,
+    activityId:'act',reason:'Bận học',status:'Chờ duyệt',createdAt:serverTimestamp(),selectedShiftIds:ids};
+  await assertFails(setDoc(ref,{...leave,selectedShiftIds:[...ids.slice(0,19),'other']}));
+  await assertSucceeds(setDoc(ref,leave));
+  await assertFails(deleteDoc(doc(ref,'selections','0')));
+});
+
+
+test('activity services register, check in, reject leave and approve only the selected shifts', async () => {
+  // Replace only the browser Firebase binding. All service transactions go to the emulator.
+  const { registerHooks } = await import('node:module');
+  const binding = 'data:text/javascript,' + encodeURIComponent(
+    'export let db; export const auth = {}; export function useSession(database, uid) { db = database; auth.currentUser = { uid }; }'
+  );
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === '../firebase.js' && context.parentURL?.endsWith('/secureOperations.js')) {
+        return { url: binding, shortCircuit: true };
+      }
+      return next(specifier, context);
+    }
+  });
+  try {
+    const session = await import(binding);
+    const service = await import('../src/services/secureOperations.js');
+    const member = environment.authenticatedContext('member-uid').firestore();
+    const admin = environment.authenticatedContext('admin-uid').firestore();
+    const date = new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Ho_Chi_Minh',year:'numeric',month:'2-digit',day:'2-digit' }).format(new Date());
+    await environment.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(),'activities','act-test'),{date}));
+    session.useSession(member,'member-uid');
+    const ids = [];
+    for (const shiftType of ['Ca 1','Ca 2','Ca 3','Ca 4']) {
+      const result = await service.registerActivityShiftSecurely({activityId:'act-test',date,shiftType});
+      ids.push(result.registration.id);
+    }
+    await service.deleteActivityRegistrationSecurely(ids[3]);
+    const check = await service.recordActivityCheckInSecurely({activityId:'act-test',date,shiftType:'Ca 1'});
+    await assert.rejects(service.recordActivityCheckInSecurely({activityId:'act-test',date,shiftType:'Ca 1'}));
+    const payload = {activityId:'act-test',registrationIds:ids.slice(1,3),reason:'Bận học'};
+    const denied = await service.submitActivityLeaveSecurely(payload);
+    session.useSession(admin,'admin-uid');
+    await service.reviewLeaveRequestSecurely(denied.leaveRequest.id,'Đã từ chối');
+    for (const id of ids.slice(0,3)) assert.ok((await getDoc(doc(admin,'activity_registrations',id))).exists());
+    session.useSession(member,'member-uid');
+    const accepted = await service.submitActivityLeaveSecurely(payload);
+    session.useSession(admin,'admin-uid');
+    await service.reviewLeaveRequestSecurely(accepted.leaveRequest.id,'Đã duyệt');
+    for (const id of ids.slice(1)) assert.equal((await getDoc(doc(admin,'activity_registrations',id))).exists(),false);
+    assert.ok((await getDoc(doc(admin,'activity_registrations',ids[0]))).exists());
+    assert.equal((await getDoc(doc(admin,'activity_checkins',check.checkIn.id))).data().status,'present');
+  } finally {
+    hook.deregister();
+  }
 });

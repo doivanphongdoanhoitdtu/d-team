@@ -19,6 +19,7 @@ import {
     isCapacityConsuming,
     normalizeQuotaGroup,
     normalizeShiftSettings,
+    makeShiftInstanceId,
     resolveQuotaAllocation,
     resolveQuotaSnapshot
 } from '../domain/shiftQuota.js';
@@ -46,6 +47,7 @@ const getSavedRegistrations = () => {
 };
 
 const shifts = ref(getSavedShifts());
+const shiftInstances = ref({});
 const registrations = ref(getSavedRegistrations());
 
 // Auto-sync shifts and registrations to localStorage
@@ -401,8 +403,9 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
     const getShiftQuotaState = (shiftType, dateStr, memberId = null) => {
         const member = findMemberObj(memberId || regForm.value.memberId || loggedInMemberIdRef?.value);
         const memberType = normalizeQuotaGroup(member?.memberType);
-        const snapshot = resolveQuotaSnapshot(shiftSettings.value, dateStr, shiftType);
-        const usage = countQuotaUsage(registrations.value, dateStr, shiftType);
+        const instance = shiftInstances.value[makeShiftInstanceId(dateStr, shiftType)];
+        const snapshot = instance?.quotaSnapshot || resolveQuotaSnapshot(shiftSettings.value, dateStr, shiftType);
+        const usage = instance?.counters || countQuotaUsage(registrations.value, dateStr, shiftType);
         const allocation = memberType
             ? resolveQuotaAllocation(snapshot, usage, memberType)
             : { allowed: false, reason: 'MEMBER_TYPE_REQUIRED' };
@@ -418,9 +421,20 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
         };
     };
 
+    const registrationMemberMessage = computed(() => {
+        const id = currentUserRoleRef?.value === 'admin' ? regForm.value.memberId : loggedInMemberIdRef?.value;
+        if (!id && currentUserRoleRef?.value === 'admin') return 'Vui lòng chọn thành viên để xem số chỗ còn lại.';
+        const member = findMemberObj(id);
+        if (!member) return 'Đang tải thông tin thành viên…';
+        if (member.status !== 'active') return 'Tài khoản thành viên không hoạt động.';
+        if (!normalizeQuotaGroup(member.memberType)) return 'Hồ sơ chưa có loại thành viên. Vui lòng liên hệ quản trị viên.';
+        return '';
+    });
+
     const isShiftFullOnDate = (shiftType, dateStr, memberId = null) => {
         if (!dateStr || !shiftType) return false;
-        return !getShiftQuotaState(shiftType, dateStr, memberId).allocation.allowed;
+        const state = getShiftQuotaState(shiftType, dateStr, memberId);
+        return !!state.memberType && !state.allocation.allowed;
     };
 
     const isShiftTakenOnDate = (shiftType, dateStr) => {
@@ -441,6 +455,7 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
     });
 
     const saveRegistration = async () => {
+        if (registrationMemberMessage.value) return showToast(registrationMemberMessage.value, 'warning');
         // Check if registration is closed for non-admin
         if (shiftSettings.value?.isRegistrationOpen === false && (!currentUserRoleRef || currentUserRoleRef.value !== 'admin')) {
             return showToast('🔒 Cổng đăng ký ca trực hiện đang tạm đóng bởi Quản trị viên!', 'error');
@@ -587,7 +602,9 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
                 activityName: actName,
                 reason: leaveForm.value.reason.trim()
             });
-            leaveRequests.value.unshift(result.leaveRequest);
+            if (!leaveRequests.value.some(item => item.id === result.leaveRequest.id)) {
+                leaveRequests.value.unshift(result.leaveRequest);
+            }
             showToast('Đã nộp đơn xin nghỉ phép! Đang chờ Admin duyệt.');
         } catch (error) {
             return showToast(error.message || 'Không thể nộp đơn xin nghỉ phép.', 'error');
@@ -925,6 +942,8 @@ export function useShifts(membersRef, currentUserRoleRef, loggedInMemberIdRef, d
         isShiftTakenOnDate,
         getTakenShiftsCountForDate,
         isRegDateFull,
+        registrationMemberMessage,
+        shiftInstances,
         leaveForm,
         availableRegisteredShifts,
         onLeaveMemberChange,

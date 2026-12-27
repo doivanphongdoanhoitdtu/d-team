@@ -21,6 +21,7 @@ const DEFAULT_FIREBASE_CONFIG = {
 let unsubMembers = null;
 let unsubShifts = null;
 let unsubRegistrations = null;
+let unsubShiftInstances = null;
 let unsubLeaveRequests = null;
 let unsubActivities = null;
 let unsubCheckIns = null;
@@ -31,7 +32,7 @@ let unsubActivityRegistrations = null;
 let isInitializingCloud = false;
 let hasInitializedListeners = false;
 
-export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsRef, activitiesRef, activityCheckInsRef, semestersRef, departmentsRef, shiftSettingsRef, activityRegistrationsRef, currentUserRole, loggedInMemberId) {
+export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsRef, activitiesRef, activityCheckInsRef, semestersRef, departmentsRef, shiftSettingsRef, activityRegistrationsRef, currentUserRole, loggedInMemberId, shiftInstancesRef) {
     const { showToast } = useToast();
 
     const cloudStatusText = computed(() => isCloudConnected.value ? '🟢 Cloud' : (hasFirebaseConfig.value ? '🟡 Đang kết nối...' : '🔴 Local Mode'));
@@ -81,6 +82,7 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
         if (force) {
             if (unsubMembers) { unsubMembers(); unsubMembers = null; }
             if (unsubShifts) { unsubShifts(); unsubShifts = null; }
+            if (unsubShiftInstances) { unsubShiftInstances(); unsubShiftInstances = null; }
             if (unsubRegistrations) { unsubRegistrations(); unsubRegistrations = null; }
             if (unsubLeaveRequests) { unsubLeaveRequests(); unsubLeaveRequests = null; }
             if (unsubActivities) { unsubActivities(); unsubActivities = null; }
@@ -238,6 +240,10 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
                 isCloudConnected.value = true;
             }, handleSnapshotError);
 
+            unsubShiftInstances = onSnapshot(query(collection(db, 'shift_instances'), where('date', '>=', minDate)), snapshot => {
+                shiftInstancesRef.value = Object.fromEntries(snapshot.docs.map(row => [row.id, row.data()]));
+            }, handleSnapshotError);
+
             // 3. Registrations: Giới hạn đọc từ ngày 01 của tháng trước đến nay
             const regsRefCol = collection(db, 'registrations');
             const regsQuery = (query && where)
@@ -265,19 +271,20 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
             const leaveRefCol = collection(db, 'leave_requests');
             const leaveQuery = (query && where)
                 ? (canReadAllMembers
-                    ? query(leaveRefCol, where('date', '>=', minDate))
+                    ? leaveRefCol
                     : query(leaveRefCol, where('memberId', '==', authMemberId)))
                 : leaveRefCol;
             unsubLeaveRequests = onSnapshot(leaveQuery, (snapshot) => {
                 const incoming = [];
-                snapshot.forEach((docSnap) => incoming.push(docSnap.data()));
-
-                const existing = Array.isArray(leaveRequestsRef.value) ? leaveRequestsRef.value : [];
-                const older = existing.filter(l => l && l.date && l.date < minDate);
-                const map = new Map();
-                older.forEach(l => map.set(l.id, l));
-                incoming.forEach(l => map.set(l.id, l));
-                const merged = Array.from(map.values()).sort((a, b) => new Date(b.createdAt || b.date) - new Date(a.createdAt || a.date));
+                snapshot.forEach(docSnap => {
+                    const item = docSnap.data({ serverTimestamps: 'estimate' });
+                    incoming.push({
+                        ...item, id: docSnap.id,
+                        status: item.status === 'Từ chối' ? 'Đã từ chối' : item.status,
+                        createdAt: item.createdAt?.toDate?.().toISOString() || item.createdAt
+                    });
+                });
+                const merged = incoming.sort((a, b) => new Date(b.createdAt || b.date) - new Date(a.createdAt || a.date));
 
                 if (leaveRequestsRef) leaveRequestsRef.value = merged;
                 try { localStorage.setItem('local_leave_requests', JSON.stringify(merged)); } catch (e) {}
@@ -310,7 +317,10 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
                 : query(chkRefCol, where('memberId', '==', authMemberId));
             unsubCheckIns = onSnapshot(checkInsSource, (snapshot) => {
                 const list = [];
-                snapshot.forEach((docSnap) => list.push(docSnap.data()));
+                snapshot.forEach(row => {
+                    const item = row.data({ serverTimestamps: 'estimate' });
+                    list.push({ ...item, id: row.id, timestamp: item.timestamp?.toDate?.().toISOString() || item.timestamp });
+                });
                 list.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
                 if (activityCheckInsRef) activityCheckInsRef.value = list;
                 try { localStorage.setItem('local_activity_checkins', JSON.stringify(list)); } catch (e) {}
@@ -439,7 +449,7 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
 
     const stopCloudRealtime = () => {
         [
-            unsubMembers, unsubShifts, unsubRegistrations, unsubLeaveRequests,
+            unsubMembers, unsubShifts, unsubRegistrations, unsubShiftInstances, unsubLeaveRequests,
             unsubActivities, unsubCheckIns, unsubSemesters, unsubDepartments,
             unsubShiftSettings, unsubActivityRegistrations
         ].forEach(unsubscribe => {
@@ -448,6 +458,8 @@ export function useCloud(membersRef, shiftsRef, registrationsRef, leaveRequestsR
         unsubMembers = null;
         unsubShifts = null;
         unsubRegistrations = null;
+        unsubShiftInstances = null;
+        shiftInstancesRef.value = {};
         unsubLeaveRequests = null;
         unsubActivities = null;
         unsubCheckIns = null;

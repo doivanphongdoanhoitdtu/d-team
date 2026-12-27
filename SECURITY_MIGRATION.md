@@ -1,6 +1,6 @@
 # Triển khai Firebase Spark cho phạm vi mục 1-6
 
-Phiên bản này không deploy Cloud Functions cho xác thực, thành viên, quota, đăng ký và điểm danh ca trực. Các thao tác đó dùng Firebase Auth, Firestore transaction và Security Rules. Những callable liên quan hoạt động/nghỉ phép nằm ngoài phạm vi này và không được xem là hỗ trợ trên Spark.
+Phiên bản này không deploy Cloud Functions cho xác thực, thành viên, quota, đăng ký và điểm danh ca trực. Các thao tác đó dùng Firebase Auth, Firestore transaction và Security Rules. Tab Xin nghỉ phép nộp và duyệt đơn qua Firestore. Màn hình Hoạt động dùng Firestore để đăng ký, hủy, điểm danh và xin nghỉ nhiều ca.
 
 Không deploy Rules mới trước khi provision tài khoản và bootstrap Superadmin. Rules yêu cầu hồ sơ `members/{uid}` và `access_roles/{uid}` tồn tại.
 
@@ -102,7 +102,7 @@ npx.cmd --yes firebase-tools@15.38.1 deploy --only firestore:rules --project sct
 
 ## 8. Giới hạn Spark
 
-- Các chức năng hoạt động/nghỉ phép vẫn gọi Functions vì nằm ngoài phạm vi mục 1-6.
+- Phát hành Firestore Rules trước giao diện. Đơn nghỉ hoạt động nhiều ca lưu tối đa 20 đăng ký, được kiểm tra theo nhóm 5 ca rồi kiểm tra lại khi nộp và khi duyệt.
 - Không quản trị Firebase Auth user từ web.
 - Không có backend bí mật để phát hành/xác minh QR động.
 - Mật khẩu khởi tạo theo công thức vẫn là rủi ro được chấp nhận tạm thời theo quyết định triển khai hiện tại.
